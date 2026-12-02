@@ -14,6 +14,7 @@ import grpc
 
 import exercise_pb2_grpc
 from app.config import settings
+from app.middleware.auth import token_matches
 from app.grpc.correlation import CorrelationServerInterceptor
 from app.grpc.exercise_servicer import ExerciseServicer
 
@@ -33,7 +34,9 @@ class AuthInterceptor(grpc.ServerInterceptor):
 
     def intercept_service(self, continuation, handler_call_details):
         metadata = dict(handler_call_details.invocation_metadata)
-        if metadata.get("authorization") != self._expected:
+        # `!=` 대신 상수 시간 비교 — 처음 다른 글자에서 끝나는 비교는 응답 시간으로 토큰을 한 글자씩
+        # 맞혀 볼 여지를 준다. Spring InternalAuthInterceptor.matches 와 같은 규칙.
+        if not token_matches(metadata.get("authorization"), self._expected):
             return self._abort_handler
         return continuation(handler_call_details)
 

@@ -193,6 +193,14 @@ class Settings(BaseSettings):
     # 🔴 **응답이 가짜다.** 측정 전용이고 운영에서 켜면 서비스가 아무 일도 안 한다.
     POSE_NULL_HANDLER: bool = False
 
+    # 세션 없는(`session_id` 미지정) `POST /pose` 를 받을지 (보안 점검 2026-12-02).
+    #
+    # 세션 없이 오면 소유권(nonce)을 대조할 상대가 없다 — 앱 번들에서 꺼낸 `AI_PUBLIC_TOKEN` 하나로
+    # 디코딩·MediaPipe 추론을 끝까지 시킬 수 있어, AI 서버를 공짜 자세 인식기로 쓰거나 과부하를
+    # 걸 수 있었다. 앱(exercise.tsx)은 항상 세션을 싣고 보낸다 — 이 경로를 쓰는 것은 측정 rig
+    # (`loadtest/measure_pose_frame_base64_cost.py`) 뿐이다. 그 rig 를 돌릴 때만 켠다.
+    POSE_ALLOW_STATELESS: bool = False
+
     model_config = {"env_file": ".env", "extra": "ignore"}
 
 

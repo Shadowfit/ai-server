@@ -148,6 +148,8 @@ _RESPONSE_MODEL = PoseResponse if _RESPONSE_MODE == "model" else None
 # 널 핸들러 팔. 🔴 기동 시 한 번 굳힌다 — 요청마다 settings 를 읽으면 그 조회 자체가
 # 재려는 구간 안에 들어간다(`_RESPONSE_MODE` 와 같은 이유).
 _NULL_HANDLER = settings.POSE_NULL_HANDLER
+# 같은 이유로 기동 시 굳힌다 (config.POSE_ALLOW_STATELESS 주석).
+_ALLOW_STATELESS = settings.POSE_ALLOW_STATELESS
 
 
 @router.post("", response_model=_RESPONSE_MODEL)
@@ -193,6 +195,47 @@ def detect_pose(req: PoseRequest):
         frame_path.mark_handler_out()
 
 
+def _session_not_found(req: PoseRequest) -> PoseResponse:
+    """«세션 없음» 응답 — 소유권 실패·미시작·배정 없음이 전부 이 모양이어야 한다(#187 안 (d), #605)."""
+    return PoseResponse(
+        success=False,
+        skip_reason=PoseSkipReason.SESSION_NOT_FOUND,
+        message=f"세션 {req.session_id}가 시작되지 않았습니다 (StartAnalysis 먼저 호출 필요)",
+    )
+
+
+def _authorize_frame(req: PoseRequest) -> PoseResponse | None:
+    """디코딩 전에 거를 수 있는 것을 거른다. 통과면 None, 아니면 돌려줄 응답.
+
+    여기서 보는 것은 **값싼 것만**이다 — registry 조회와 문자열 비교. 이미지는 건드리지 않는다.
+    """
+    if req.session_id is None:
+        if _ALLOW_STATELESS:
+            return None
+        # 로그를 남기지 않는다 — 이 갈래는 반복 호출이 곧 공격 형태라, 매번 찍으면 로그가 증폭기가 된다.
+        return PoseResponse(
+            success=False,
+            skip_reason=PoseSkipReason.SESSION_NOT_FOUND,
+            message="session_id 가 필요합니다 (세션 시작 후 호출)",
+        )
+
+    state = get_registry().get(req.session_id)
+    if state is None:
+        return _session_not_found(req)
+
+    # 세션 소유권 대조 (#187 안 (d)) — 상세 근거는 _detect_pose 안의 같은 검사 주석.
+    if state.session_nonce is not None:
+        presented = req.session_nonce
+        if presented is None or not secrets.compare_digest(presented, state.session_nonce):
+            # 값은 절대 로그에 남기지 않는다 — 남기면 로그를 읽는 사람이 그 세션의 소유자가 된다.
+            logger.warning(
+                "세션 %s 소유권 대조 실패 — 디코딩 전에 프레임을 버린다 (#187). 응답은 «세션 없음» 과 같다",
+                req.session_id,
+            )
+            return _session_not_found(req)
+    return None
+
+
 def _detect_pose(req: PoseRequest):
     """Base64 이미지 → 관절 감지 + (선택) 세션 누적 분석.
 
@@ -209,6 +252,14 @@ def _detect_pose(req: PoseRequest):
     # 꺼져 있으면 이 호출들은 전부 즉시 반환한다(decisions/ai-receive-path-scaling.md §12).
     frame_path.mark_handler_in()
     t_handler_in = time.perf_counter()  # 상시 구간 지표(frame_stage) — frame_path 와 별개로 항상 찍는다
+
+    # 🔴 소유권 대조는 디코딩·추론 **앞** 이다 (보안 점검 2026-12-02). 예전에는 맨 뒤에서 했다 —
+    #    그러면 거절될 프레임도 디코딩과 MediaPipe 추론을 다 받았고, 그 추론이 **피해자 세션의
+    #    검출기**(세션 전용, #164)에서 돌아 추적 상태를 건드렸다. 토큰은 앱 번들에서 꺼낼 수 있으니
+    #    «거절은 되지만 비용은 다 치르는» 경로가 곧 과부하 경로였다.
+    rejected = _authorize_frame(req)
+    if rejected is not None:
+        return rejected
 
     image_bgr = base64_to_image(req.image)
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
@@ -311,6 +362,9 @@ def _detect_pose(req: PoseRequest):
     #
     #    즉 막아서 얻을 것이 없고(공격자가 NULL 보관값 상태를 만들 수단이 없다), 막으면 옛
     #    세션을 되살리는 경로만 끊긴다.
+    #
+    # ⚠️ 같은 대조를 _authorize_frame 이 디코딩 앞에서 이미 했다. 여기 남긴 것은 **추론하는 동안**
+    #    세션이 지워졌다 다시 만들어지는(재부착) 경우를 위한 재확인이고, 값싸서 두 번 해도 된다.
     if state.session_nonce is not None:
         # compare_digest 는 str 을 받으므로 None 을 먼저 가른다. «안 보냄» 과 «틀림» 은
         # 아래에서 같은 응답으로 합쳐진다 — 클라 입장에서 구분할 이유가 없고, 구분하면

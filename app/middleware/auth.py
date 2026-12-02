@@ -17,6 +17,8 @@ gRPC(`SavePoseDataBatch` 등)까지 칠 수 있었다. 값을 나눠 그 횡단�
 
 from __future__ import annotations
 
+import hmac
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -33,6 +35,18 @@ from app.config import settings
 PUBLIC_PATHS: frozenset[str] = frozenset(
     {"/health", "/metrics", "/docs", "/redoc", "/openapi.json"}
 )
+
+
+def token_matches(given: str | None, expected: str | None) -> bool:
+    """토큰 비교 — `==` 대신 `hmac.compare_digest`(상수 시간).
+
+    `==` 는 처음 다른 글자에서 끝나서 응답 시간 차이로 토큰을 한 글자씩 맞혀 볼 여지가 생긴다.
+    str 그대로 넘기면 비ASCII 값에서 TypeError 가 나므로 UTF-8 바이트로 비교한다.
+    기대값이 비어 있으면 무조건 거부한다 — 빈 값끼리 같다고 통과시키지 않는다.
+    """
+    if not given or not expected:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
 class InternalAuthMiddleware(BaseHTTPMiddleware):
@@ -53,7 +67,7 @@ class InternalAuthMiddleware(BaseHTTPMiddleware):
             )
 
         token = auth_header[len("Bearer ") :]
-        if not settings.AI_PUBLIC_TOKEN or token != settings.AI_PUBLIC_TOKEN:
+        if not token_matches(token, settings.AI_PUBLIC_TOKEN):
             return JSONResponse(
                 status_code=401, content={"detail": "Invalid token"}
             )

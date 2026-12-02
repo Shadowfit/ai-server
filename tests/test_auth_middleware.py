@@ -131,3 +131,30 @@ def test_internal_token_is_rejected():
 
     assert res.status_code == 401
     assert res.json()["detail"] == "Invalid token"
+
+
+# ── token_matches: 상수 시간 비교 (보안 점검 2026-12-02) ──────────────────────────
+
+
+def test_token_matches_accepts_only_exact_value():
+    from app.middleware.auth import token_matches
+
+    assert token_matches("abc-123", "abc-123")
+    assert not token_matches("abc-124", "abc-123")
+    assert not token_matches("abc-12", "abc-123")
+    assert not token_matches(None, "abc-123")
+
+
+def test_token_matches_rejects_when_expected_is_empty():
+    from app.middleware.auth import token_matches
+
+    # 서버 토큰이 비어 있을 때 빈 값끼리 «같다» 로 통과하면 안 된다.
+    assert not token_matches("", "")
+    assert not token_matches("anything", "")
+
+
+def test_token_matches_non_ascii_does_not_raise():
+    from app.middleware.auth import token_matches
+
+    # hmac.compare_digest 에 str 을 그대로 넘기면 비ASCII 에서 TypeError 가 난다 → 500 이 아니라 거부여야 한다.
+    assert not token_matches("토큰", "abc-123")

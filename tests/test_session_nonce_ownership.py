@@ -180,3 +180,64 @@ class SessionNonceRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuthorizeBeforeDecodeTest(unittest.TestCase):
+    """대조가 디코딩·추론 **앞** 에서 끝나는가 (보안 점검 2026-12-02).
+
+    뒤에서 하면 거절될 프레임도 디코딩과 MediaPipe 추론을 다 받고, 그 추론이 피해자 세션의
+    검출기에서 돈다. 토큰은 앱 번들에서 꺼낼 수 있으니 그게 곧 과부하 경로였다.
+    """
+
+    def setUp(self):
+        get_registry().create(
+            session_id=9101, exercise_id=1, reference_angles=_REF, session_nonce=_OWNER_NONCE,
+        )
+        self.addCleanup(get_registry().remove, 9101)
+
+    def _post_counting(self, session_id, session_nonce):
+        decode = mock.Mock(return_value=_BLANK_IMAGE)
+        lease = mock.Mock(side_effect=_fake_lease(lambda _img: _frame(_STANDING_ANGLE)))
+        req = PoseRequest(image="", session_id=session_id, exercise_type="squat",
+                          session_nonce=session_nonce)
+        with mock.patch.object(pose_endpoint, "base64_to_image", decode), \
+             mock.patch.object(pose_endpoint, "lease_detector", lease):
+            res = pose_endpoint.detect_pose(req)
+        return res, decode, lease
+
+    def test_틀린_값이면_디코딩도_검출기_대여도_안_한다(self):
+        res, decode, lease = self._post_counting(9101, _ATTACKER_NONCE)
+
+        self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
+        decode.assert_not_called()
+        lease.assert_not_called()
+
+    def test_없는_세션도_디코딩_전에_끝난다(self):
+        res, decode, lease = self._post_counting(9199, _OWNER_NONCE)
+
+        self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
+        decode.assert_not_called()
+        lease.assert_not_called()
+
+    def test_맞는_값이면_그대로_추론한다(self):
+        res, decode, lease = self._post_counting(9101, _OWNER_NONCE)
+
+        self.assertTrue(res.success)
+        decode.assert_called_once()
+        lease.assert_called_once()
+
+    def test_세션_없는_요청은_기본으로_막힌다(self):
+        with mock.patch.object(pose_endpoint, "_ALLOW_STATELESS", False):
+            res, decode, lease = self._post_counting(None, None)
+
+        self.assertFalse(res.success)
+        self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
+        decode.assert_not_called()
+        lease.assert_not_called()
+
+    def test_세션_없는_요청은_설정을_켜면_통과한다(self):
+        with mock.patch.object(pose_endpoint, "_ALLOW_STATELESS", True):
+            res, decode, lease = self._post_counting(None, None)
+
+        decode.assert_called_once()
+        lease.assert_called_once()

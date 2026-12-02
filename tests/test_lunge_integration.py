@@ -67,7 +67,9 @@ def test_no_pose_from_nonowner_cannot_reset_lunge(session, monkeypatch):
     monkeypatch.setattr(pose, "base64_to_image", lambda _: np.zeros((4, 4, 3), dtype=np.uint8))
     monkeypatch.setattr(pose, "lease_detector", _fake_lease(lambda _: []))
     response = pose.detect_pose(PoseRequest(image="", session_id=session.session_id, session_nonce="wrong"))
-    assert response.skip_reason == PoseSkipReason.NO_POSE
+    # 소유권 대조가 디코딩 앞으로 옮겨져(보안 점검 2026-12-02) 추론까지 가지 않는다. 예전엔 NO_POSE 였는데,
+    # 그건 «세션이 있다» 를 흘리는 응답이었다 — 이제 «세션 없음» 과 같은 모양이다(#187 안 (d)).
+    assert response.skip_reason == PoseSkipReason.SESSION_NOT_FOUND
     assert session.lunge_state.phase == "returning"
     pose.detect_pose(PoseRequest(image="", session_id=session.session_id, session_nonce="owner"))
     assert session.lunge_state.phase == "ready"
