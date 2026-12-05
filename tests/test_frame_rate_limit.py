@@ -316,10 +316,10 @@ class HandlerArrivalTimeTests(unittest.TestCase):
             seen.append(now)
             return real_accept(state, now)
 
-        get_registry().create(session_id=9101, exercise_id=1, reference_angles=[])
+        get_registry().create(session_nonce="test-nonce", session_id=9101, exercise_id=1, reference_angles=[])
         self.addCleanup(get_registry().remove, 9101)
 
-        req = PoseRequest(image="", session_id=9101, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=9101, exercise_type="squat")
 
         with mock.patch.object(pose_endpoint.time, "monotonic", fake_monotonic), \
             mock.patch.object(pose_endpoint, "accept_frame", spy_accept), \

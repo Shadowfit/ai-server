@@ -46,14 +46,14 @@ def _fake_lease(detect_fn):
 
 class PoseResponseContractTest(unittest.TestCase):
     def _run(self, session_id, detect_fn, *, lease=True):
-        req = PoseRequest(image="", session_id=session_id, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=session_id, exercise_type="squat")
         lease_patch = _fake_lease(detect_fn) if lease else (lambda _s: None)
         with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
             mock.patch.object(pose_endpoint, "lease_detector", lease_patch):
             return pose_endpoint.detect_pose(req)
 
     def _session(self, session_id):
-        state = get_registry().create(
+        state = get_registry().create(session_nonce="test-nonce", 
             session_id=session_id, exercise_id=1, reference_angles=[]
         )
         self.addCleanup(get_registry().remove, session_id)

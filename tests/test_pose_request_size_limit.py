@@ -1,7 +1,7 @@
 """`PoseRequest.image` 에 상한이 있는가.
 
 이전에는 이 필드에 크기 제한이 전혀 없었다 — Pydantic 모델도, uvicorn 도, nginx-ai(prod 는
-아예 없음, #552)도 막아주지 않았다. AI_PUBLIC_TOKEN 은 앱 번들에서 추출 가능하므로
+아예 없음, #552)도 막아주지 않았다. (당시) 공개 토큰은 앱 번들에서 추출 가능했으므로
 (ai-auth-token-flow.md), 토큰만 있으면 임의 크기 페이로드를 반복 전송할 수 있었다.
 """
 import unittest

@@ -1,8 +1,14 @@
 """InternalAuthMiddleware 단위 테스트.
 
 전체 FastAPI 앱(`app.main`)을 띄우는 대신, MediaPipe 등 무거운 의존성을 피하기 위해
-검증 대상 미들웨어만 단독 앱에 부착하고 라우트 1개로 검증한다.
-작업 요청서(ai-h2-auth-middleware.md §5) 의 케이스 6종을 모두 커버한다.
+검증 대상 미들웨어만 단독 앱에 부착하고 라우트 몇 개로 검증한다.
+
+B-4(2026-12) 이후 계약:
+  - `/api/v1/pose` 는 헤더를 보지 않는다 — 세션(session_id + session_nonce)으로 핸들러가 판정한다.
+    (그 판정은 test_session_nonce_ownership.py 가 고정한다)
+  - 그 밖의 비공개 경로(`/api/v1/sync`·`/api/v1/diag/*`)는 `Bearer <INTERNAL_API_TOKEN>` 만 통과
+  - `POSE_ALLOW_STATELESS=true`(측정 rig) 이면 `/pose` 도 내부 토큰을 요구한다
+  - 공개 경로·CORS preflight 는 통과
 """
 
 from __future__ import annotations
@@ -14,16 +20,15 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.middleware.auth import InternalAuthMiddleware
 
-VALID_TOKEN = "test-ai-public-token"
-
-# HTTP 미들웨어가 **거부해야 하는** 값 — gRPC 내부 토큰이다(이슈 #134).
-# 둘이 같은 값이던 시절엔 이걸로도 통과했다. test_internal_token_is_rejected 가 그 회귀를 막는다.
 INTERNAL_TOKEN = "test-internal-grpc-token"
+
+# 예전 앱 번들에 들어가던 공개 토큰 자리의 값. 이제 어디서도 통과 근거가 아니다.
+OLD_PUBLIC_TOKEN = "test-ai-public-token"
 
 
 def _make_client() -> TestClient:
-    settings.AI_PUBLIC_TOKEN = VALID_TOKEN
     settings.INTERNAL_API_TOKEN = INTERNAL_TOKEN
+    settings.POSE_ALLOW_STATELESS = False
 
     app = FastAPI()
     app.add_middleware(
@@ -39,39 +44,91 @@ def _make_client() -> TestClient:
     async def health():
         return {"status": "ok"}
 
-    @app.post("/pose")
+    @app.post("/api/v1/pose")
     async def pose():
+        return {"ok": True}
+
+    @app.get("/api/v1/diag/frame-path")
+    async def diag():
+        return {"enabled": False}
+
+    @app.post("/api/v1/sync")
+    async def sync():
         return {"ok": True}
 
     return TestClient(app)
 
 
-def test_valid_token_passes():
+# ── /pose: 헤더가 아니라 세션이 지킨다 ─────────────────────────────────────────
+
+
+def test_pose_needs_no_bearer_header():
+    """앱 번들에 비밀이 없어야 한다 — 헤더 없이도 미들웨어는 통과시키고 판정은 핸들러(세션)가 한다."""
     client = _make_client()
-    res = client.post("/pose", headers={"Authorization": f"Bearer {VALID_TOKEN}"})
+    res = client.post("/api/v1/pose")
     assert res.status_code == 200
     assert res.json() == {"ok": True}
 
 
-def test_invalid_token_rejected():
+def test_pose_ignores_old_public_token_header():
+    """옛 앱이 보내는 Authorization 헤더가 있어도 막지 않는다(호환). 맞든 틀리든 같다."""
     client = _make_client()
-    res = client.post("/pose", headers={"Authorization": "Bearer wrong-token"})
+    for value in (f"Bearer {OLD_PUBLIC_TOKEN}", "Bearer wrong", "NotBearer x"):
+        res = client.post("/api/v1/pose", headers={"Authorization": value})
+        assert res.status_code == 200, value
+
+
+def test_pose_requires_internal_token_when_stateless_is_on():
+    """세션 없는 /pose(측정 rig 전용)를 켜면 대조할 nonce 가 없으므로 내부 토큰으로 연다."""
+    client = _make_client()
+    settings.POSE_ALLOW_STATELESS = True
+    try:
+        assert client.post("/api/v1/pose").status_code == 401
+        assert client.post("/api/v1/pose", headers={"Authorization": f"Bearer {OLD_PUBLIC_TOKEN}"}).status_code == 401
+        ok = client.post("/api/v1/pose", headers={"Authorization": f"Bearer {INTERNAL_TOKEN}"})
+        assert ok.status_code == 200
+    finally:
+        settings.POSE_ALLOW_STATELESS = False
+
+
+# ── 그 밖의 비공개 경로: 내부 토큰만 ─────────────────────────────────────────
+
+
+def test_other_paths_accept_internal_token():
+    client = _make_client()
+    headers = {"Authorization": f"Bearer {INTERNAL_TOKEN}"}
+    assert client.get("/api/v1/diag/frame-path", headers=headers).status_code == 200
+    assert client.post("/api/v1/sync", headers=headers).status_code == 200
+
+
+def test_other_paths_reject_old_public_token():
+    """번들에서 꺼낼 수 있던 옛 공개 토큰으로는 진단·sync 경로를 못 연다."""
+    client = _make_client()
+    res = client.get("/api/v1/diag/frame-path", headers={"Authorization": f"Bearer {OLD_PUBLIC_TOKEN}"})
     assert res.status_code == 401
     assert res.json()["detail"] == "Invalid token"
 
 
-def test_missing_header_rejected():
+def test_other_paths_reject_missing_or_malformed_header():
     client = _make_client()
-    res = client.post("/pose")
-    assert res.status_code == 401
-    assert res.json()["detail"] == "Missing bearer token"
+    for headers in ({}, {"Authorization": "NotBearer abc"}):
+        res = client.post("/api/v1/sync", headers=headers)
+        assert res.status_code == 401
+        assert res.json()["detail"] == "Missing bearer token"
 
 
-def test_malformed_header_rejected():
+def test_empty_configured_internal_token_does_not_accept_empty_bearer():
+    """INTERNAL_API_TOKEN 미설정(빈 문자열)이면 빈 Bearer 로 통과하면 안 된다(fail-closed)."""
     client = _make_client()
-    res = client.post("/pose", headers={"Authorization": "NotBearer abc"})
-    assert res.status_code == 401
-    assert res.json()["detail"] == "Missing bearer token"
+    settings.INTERNAL_API_TOKEN = ""
+    try:
+        res = client.get("/api/v1/diag/frame-path", headers={"Authorization": "Bearer "})
+        assert res.status_code == 401
+    finally:
+        settings.INTERNAL_API_TOKEN = INTERNAL_TOKEN
+
+
+# ── 공개 경로·preflight ─────────────────────────────────────────────────────
 
 
 def test_public_path_bypasses_auth():
@@ -84,53 +141,16 @@ def test_public_path_bypasses_auth():
 def test_cors_preflight_bypasses_auth():
     client = _make_client()
     res = client.options(
-        "/pose",
+        "/api/v1/diag/frame-path",
         headers={
             "Origin": "http://localhost:8081",
-            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Method": "GET",
             "Access-Control-Request-Headers": "Authorization",
         },
     )
     assert res.status_code == 200
     # CORS 미들웨어가 응답 헤더를 채워야 한다 (인증에서 안 잘리고 통과한 증거)
     assert res.headers.get("access-control-allow-origin") == "http://localhost:8081"
-
-
-def test_empty_configured_token_does_not_accept_empty_bearer():
-    """AI_PUBLIC_TOKEN 미설정(빈 문자열) 상태에서 빈 Bearer 헤더로 통과하면 안 됨."""
-    settings.AI_PUBLIC_TOKEN = ""
-
-    app = FastAPI()
-    app.add_middleware(InternalAuthMiddleware)
-
-    @app.post("/pose")
-    async def pose():
-        return {"ok": True}
-
-    client = TestClient(app)
-    try:
-        res = client.post("/pose", headers={"Authorization": "Bearer "})
-        assert res.status_code == 401
-    finally:
-        settings.AI_PUBLIC_TOKEN = VALID_TOKEN
-
-
-def test_internal_token_is_rejected():
-    """gRPC 내부 토큰으로는 HTTP 를 통과할 수 없다 — 이슈 #134 회귀 방지.
-
-    이 테스트가 잠그는 것은 «값이 다르다» 가 아니라 **«HTTP 경로가 내부 토큰을 보지
-    않는다»** 는 계약이다. 미들웨어가 다시 INTERNAL_API_TOKEN 을 참조하게 되면
-    (또는 둘 중 하나로 fallback 하게 되면) 여기서 깨진다.
-
-    깨졌을 때의 의미: 앱 번들에서 추출한 토큰으로 Spring 내부 gRPC 까지 칠 수 있게
-    된다 — decisions/ai-auth-token-flow.md §2②.
-    """
-    client = _make_client()
-
-    res = client.post("/pose", headers={"Authorization": f"Bearer {INTERNAL_TOKEN}"})
-
-    assert res.status_code == 401
-    assert res.json()["detail"] == "Invalid token"
 
 
 # ── token_matches: 상수 시간 비교 (보안 점검 2026-12-02) ──────────────────────────

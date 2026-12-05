@@ -175,7 +175,7 @@ def test_미인정_요약은_그_프레임에만_실린다():
 def _run_pose(session_id, knees, *, on_rejected=None):
     frames = iter(_frame(k) for k in knees)
     clock = {"now": 0.0}
-    req = PoseRequest(image="", session_id=session_id, exercise_type="squat")
+    req = PoseRequest(image="", session_nonce="test-nonce", session_id=session_id, exercise_type="squat")
     with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
             mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))), \
             mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True), \
@@ -194,7 +194,7 @@ def _run_pose(session_id, knees, *, on_rejected=None):
 
 def test_응답에_미인정_수와_사유가_실리고_시도마다_한_번_락_밖에서_전송된다():
     sid = 9401
-    state = get_registry().create(session_id=sid, exercise_id=1, reference_angles=_REFERENCE)
+    state = get_registry().create(session_nonce="test-nonce", session_id=sid, exercise_id=1, reference_angles=_REFERENCE)
     locked_during_send = []
 
     def on_rejected(**_kwargs):
@@ -286,7 +286,7 @@ def test_ReattachAnalysis_는_살아있는_세션의_미인정_수를_덮어쓰�
     svc, created = servicer
     sid = 9411
     created.append(sid)
-    live = get_registry().create(session_id=sid, exercise_id=1, reference_angles=_REFERENCE)
+    live = get_registry().create(session_nonce="test-nonce", session_id=sid, exercise_id=1, reference_angles=_REFERENCE)
     live.rejected_count = 5
     request = exercise_pb2.ReattachRequest(
         exercise_id=1, session_id=sid, reference_poses=_REFERENCE_POSES, initial_rejected_count=1,

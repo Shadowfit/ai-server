@@ -28,7 +28,7 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
     def _session(self, session_id: int):
         # reference_angles=[] → _summarize_rep 이 sync_rate=0.0 을 내므로, 게이트("자세 양호"
         # 아님)가 항상 트리거된다 — "무슨 유형인지"만 기울기 값에 따라 갈리게 만드는 장치다.
-        state = get_registry().create(session_id=session_id, exercise_id=1, reference_angles=[])
+        state = get_registry().create(session_nonce="test-nonce", session_id=session_id, exercise_id=1, reference_angles=[])
         self.addCleanup(get_registry().remove, session_id)
         return state
 
@@ -42,7 +42,7 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
         # standing_confirm_sec/min_active_sec 판정에 들어간다. 테스트 루프의 실제 벽시계 간격은
         # 마이크로초 단위라 그 문턱을 못 넘기므로, 3fps 를 흉내 낸 가짜 시계로 고정한다.
         clock = {"now": 0.0}
-        req = PoseRequest(image="", session_id=session_id, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=session_id, exercise_type="squat")
         with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
             mock.patch.object(
                 pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))
@@ -91,7 +91,7 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
         sequence = [172.0] * 4 + [120.0] * 4 + [172.0] * 4
         frames = iter(_frame(angle) for angle in sequence)
         clock = {"now": 0.0}
-        req = PoseRequest(image="", session_id=9303, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=9303, exercise_type="squat")
         with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
             mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))), \
             mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True), \
@@ -114,12 +114,12 @@ class SquatProgressInResponseTest(unittest.TestCase):
     """앱이 «준비됐는지/지금 뭘 해야 하는지»를 화면에 보여주려면 응답에 스쿼트 단계가 실려야 한다."""
 
     def test_응답에_스쿼트_단계가_실리고_서면_준비_완료가_된다(self) -> None:
-        state = get_registry().create(session_id=9304, exercise_id=1, reference_angles=[])
+        state = get_registry().create(session_nonce="test-nonce", session_id=9304, exercise_id=1, reference_angles=[])
         self.addCleanup(get_registry().remove, 9304)
         sequence = [172.0] * 4 + [90.0] * 6 + [172.0] * 4
         frames = iter(_frame(angle) for angle in sequence)
         clock = {"now": 0.0}
-        req = PoseRequest(image="", session_id=9304, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=9304, exercise_type="squat")
         with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
             mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))), \
             mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True), \
@@ -138,11 +138,11 @@ class SquatProgressInResponseTest(unittest.TestCase):
 
     def test_응답에_이미지_가로세로_비율이_실린다(self) -> None:
         # 앱이 좌표(x=너비 기준, y=높이 기준)로 각도를 재려면 서버가 디코딩한 이미지의 비율이 필요하다.
-        get_registry().create(session_id=9305, exercise_id=1, reference_angles=[])
+        get_registry().create(session_nonce="test-nonce", session_id=9305, exercise_id=1, reference_angles=[])
         self.addCleanup(get_registry().remove, 9305)
         frames = iter(_frame(172.0) for _ in range(3))
         clock = {"now": 0.0}
-        req = PoseRequest(image="", session_id=9305, exercise_type="squat")
+        req = PoseRequest(image="", session_nonce="test-nonce", session_id=9305, exercise_type="squat")
         with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE),             mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))),             mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True),             mock.patch.object(pose_endpoint.time, "monotonic", lambda: clock["now"]),             mock.patch.object(pose_endpoint.spring_client, "report_pose_data_batch"):
             responses = []
             for i in range(3):

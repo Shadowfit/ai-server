@@ -1,18 +1,26 @@
-"""Bearer-token 인증 미들웨어.
+"""HTTP 인증 미들웨어 — 프레임 경로는 세션으로, 나머지는 내부 토큰으로.
 
-분기 H2 (프론트 → AI 직결) 채택으로 `POST /pose` 가 외부 노출되므로
-모든 인입 HTTP 요청에 `Authorization: Bearer <AI_PUBLIC_TOKEN>` 헤더를 강제한다.
+분기 H2 (프론트 → AI 직결) 채택으로 `POST /api/v1/pose` 가 외부에 노출된다.
 
-⚠️ **gRPC 와 다른 토큰을 검증한다** (2026-08-09, 이슈 #134 / decisions/ai-auth-token-flow.md ㄱ).
-예전엔 gRPC 측 `AuthInterceptor` 와 **같은 값**(`INTERNAL_API_TOKEN`)을 봤는데, 그 값이
-프론트 번들(`EXPO_PUBLIC_`)에 인라인돼 배포되므로 앱에서 추출한 토큰으로 Spring 내부
-gRPC(`SavePoseDataBatch` 등)까지 칠 수 있었다. 값을 나눠 그 횡단을 끊는다.
+🗑 **정적 공개 토큰(AI_PUBLIC_TOKEN)을 없앴다** (B-4, 2026-12, docs/tasks/39 B-4 · 이슈 #187).
+예전에는 모든 요청에 `Authorization: Bearer <AI_PUBLIC_TOKEN>` 을 강제했는데, 그 값은 앱 번들
+(`EXPO_PUBLIC_`)에 인라인돼 배포되므로 누구나 꺼낼 수 있었다 — 코드 스스로 «누구나 /pose 를
+호출할 수 있다» 고 적어 두었다. 비밀이 아닌 값으로 거는 검사는 막는 척만 한다.
 
-- `AI_PUBLIC_TOKEN`  → 이 미들웨어(HTTP). **클라이언트에 배포되는 값**
-- `INTERNAL_API_TOKEN` → gRPC 인터셉터 + Spring 콜백. **서버 밖으로 나가지 않는 값**
+지금 경로별로 무엇이 지키는가:
 
-미설정이면 모든 요청이 401 이다(fail-closed). 프론트는 토큰이 없으면 폴링 자체를
-시작하지 않는다(`exercise.tsx`).
+| 경로 | 인증 | 근거 |
+|---|---|---|
+| `/health` `/metrics` `/docs` `/redoc` `/openapi.json` | 없음 | 네트워크 경계(prod 는 AI 포트를 호스트에 안 연다) |
+| `POST /api/v1/pose` | **세션** — `session_id` + `session_nonce` (pose.py `_authorize_frame`) | nonce 는 Spring 이 세션마다 발급하는 무작위 값이라 추측되지 않는다. 디코딩·추론 전에 대조한다 |
+| 그 밖(`/api/v1/sync` · `/api/v1/diag/*`) | `Authorization: Bearer <INTERNAL_API_TOKEN>` | 앱이 부르지 않는 경로다. 서버 밖으로 나가지 않는 토큰으로만 연다 |
+
+프레임 경로의 남용(과부하)은 인증이 아니라 nginx `limit_req`(#943)와 세션당 유입 상한이 막는다.
+
+⚠️ `POSE_ALLOW_STATELESS=true`(측정 rig 전용)이면 세션 없는 `/pose` 가 열리고, 그때는 대조할 nonce 가
+없으므로 `/pose` 도 내부 토큰을 요구한다. 기본값(false)에서는 세션 없는 요청을 pose.py 가 거절한다.
+
+⚠️ `INTERNAL_API_TOKEN` 이 비어 있으면 내부 토큰 경로는 전부 401 이다(fail-closed).
 """
 
 from __future__ import annotations
@@ -36,6 +44,9 @@ PUBLIC_PATHS: frozenset[str] = frozenset(
     {"/health", "/metrics", "/docs", "/redoc", "/openapi.json"}
 )
 
+# 세션(session_id + session_nonce)으로 여는 경로 — 앱이 부르는 유일한 AI HTTP 경로다.
+SESSION_PATHS: frozenset[str] = frozenset({"/api/v1/pose"})
+
 
 def token_matches(given: str | None, expected: str | None) -> bool:
     """토큰 비교 — `==` 대신 `hmac.compare_digest`(상수 시간).
@@ -50,14 +61,26 @@ def token_matches(given: str | None, expected: str | None) -> bool:
 
 
 class InternalAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app: ASGIApp, public_paths: frozenset[str] = PUBLIC_PATHS):
+    def __init__(
+        self,
+        app: ASGIApp,
+        public_paths: frozenset[str] = PUBLIC_PATHS,
+        session_paths: frozenset[str] = SESSION_PATHS,
+    ):
         super().__init__(app)
         self._public_paths = public_paths
+        self._session_paths = session_paths
 
     async def dispatch(self, request: Request, call_next) -> Response:
         # CORS preflight (OPTIONS) 와 공개 경로는 인증 우회
         # CORSMiddleware 가 먼저 처리해 여기까지 안 오는 게 정상이지만 방어적으로 둠
-        if request.method == "OPTIONS" or request.url.path in self._public_paths:
+        path = request.url.path
+        if request.method == "OPTIONS" or path in self._public_paths:
+            return await call_next(request)
+
+        # 프레임 경로는 핸들러가 세션 소유권(nonce)으로 판정한다. 헤더는 보지 않는다 —
+        # 옛 앱이 보내는 Authorization 헤더가 있어도 무시한다(호환).
+        if path in self._session_paths and not settings.POSE_ALLOW_STATELESS:
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization", "")
@@ -67,7 +90,7 @@ class InternalAuthMiddleware(BaseHTTPMiddleware):
             )
 
         token = auth_header[len("Bearer ") :]
-        if not token_matches(token, settings.AI_PUBLIC_TOKEN):
+        if not token_matches(token, settings.INTERNAL_API_TOKEN):
             return JSONResponse(
                 status_code=401, content={"detail": "Invalid token"}
             )

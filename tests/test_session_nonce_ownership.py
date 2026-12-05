@@ -1,8 +1,9 @@
 """세션 소유권 대조 — 남의 session_id 로 프레임을 꽂을 수 있는가 (이슈 #187 안 (d)).
 
-`/pose` 인증은 **앱 번들에 든 공유 토큰 하나**뿐이고 `session_id` 는 AUTO_INCREMENT 순차
-정수다. 즉 토큰을 뽑은 사람이 번호만 바꿔 가며 남의 세션에 프레임을 넣을 수 있었고, 그
-데이터는 AI 를 거쳐 Spring DB 까지 갔다. 세션마다 다른 비밀값이 그 둘을 가른다.
+`session_id` 는 AUTO_INCREMENT 순차 정수라 추측된다. 예전 `/pose` 인증은 앱 번들에 든 공유
+토큰 하나였고(누구나 꺼낼 수 있다), 그 토큰마저 없앤 지금(B-4) `/pose` 를 지키는 것은 세션마다
+다른 이 비밀값 **하나**다. 이게 없으면 번호만 바꿔 가며 남의 세션에 프레임을 넣을 수 있고,
+그 데이터는 AI 를 거쳐 Spring DB 까지 간다.
 
 이 파일이 고정하는 것 셋:
     1. 값이 다르면 프레임이 판정에 못 들어간다
@@ -10,7 +11,7 @@
        살아있는 세션을 열거할 수 있다. 막으려던 것의 절반을 응답으로 되돌려주는 셈이다
     3. **값을 안 보내면 막힌다**(2단계 강제). 1단계에서는 이것도 통과였고, 그 창이 곧
        방어의 부재였다
-    4. 세션에 보관값이 없으면(배포 전 세션) 여전히 통과 — 스스로 닫히는 창이다
+    4. 세션에 보관값이 없어도 막힌다(B-4). 예전에는 V8 이전 옛 세션을 위해 통과시켰다
 
 ⚠️ **여기서 재는 것은 대조이지 검출 품질이 아니다.** MediaPipe 는 mock 으로 갈음한다.
 """
@@ -116,17 +117,15 @@ class SessionNonceOwnershipTest(unittest.TestCase):
         self.assertEqual(missing.skip_reason, wrong.skip_reason)
         self.assertEqual(missing.message, wrong.message)
 
-    def test_배포_전_세션은_무엇을_보내도_통과한다(self):
-        """보관값이 없는 세션은 강제를 켠 뒤에도 통과한다.
+    def test_보관값이_없는_세션은_무엇을_보내도_막힌다(self):
+        """보관값이 없는 세션(V8 이전 옛 세션의 재부착)은 거절한다 (B-4).
 
-        🔴 구멍처럼 보이지만 **여기에 도달할 수 있는 세션이 사실상 없다.** 배포 후 만들어진
-        세션은 항상 값을 갖고(Spring 이 무조건 발급), 배포 전 세션의 AI 상태는 registry 가
-        프로세스 메모리라 **재배포로 통째로 사라진다** — 그런 요청은 이 검사에 닿기 전에
-        «세션 없음» 으로 떨어진다. 실제로 이 분기가 열리는 경로는 **재부착 하나**뿐이고,
-        공격자가 «보관값 없는 상태» 를 만들 수단은 없다.
+        예전에는 통과시켰다 — 도달 경로가 재부착 하나뿐이라 막아서 얻을 것이 없다고 봤다. 그런데
+        공개 토큰을 없애면 `/pose` 를 지키는 것이 이 대조뿐이라, «보관값 없음 = 통과» 는
+        «session_id 만 맞히면 통과» 가 된다. 그런 옛 세션은 타임아웃으로 이미 걷혔고, Spring 은
+        새 세션마다 값을 발급한다.
 
-        (이 테스트는 그 분기가 열렸을 때의 계약을 고정한다 — 도달 경로가 좁다는 것과
-        동작이 정의돼 있어야 한다는 것은 다른 얘기다.)
+        거절 응답은 «세션 없음» 과 같아야 한다(열거 방지).
         """
         # ⚠️ 세션을 둘로 나눈다. 같은 세션에 연속으로 쏘면 **유입 상한(#143, 300ms)** 에 걸려
         #    두 번째가 RATE_LIMITED 로 떨어지고, 그러면 이 테스트가 nonce 가 아니라 리미터를
@@ -134,8 +133,13 @@ class SessionNonceOwnershipTest(unittest.TestCase):
         self._session(9005, None)
         self._session(9006, None)
 
-        self.assertTrue(self._post(9005, _ATTACKER_NONCE).success)
-        self.assertTrue(self._post(9006, None).success)
+        guessed = self._post(9005, _ATTACKER_NONCE)
+        empty = self._post(9006, None)
+        missing = self._post(9999, None)   # 만든 적 없는 세션
+
+        for res in (guessed, empty):
+            self.assertFalse(res.success)
+            self.assertEqual(res.skip_reason, missing.skip_reason)
 
 
 class SessionNonceRegistryTest(unittest.TestCase):

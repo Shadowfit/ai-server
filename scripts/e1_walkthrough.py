@@ -29,8 +29,7 @@ rep → 콜백 → pose_data 적재 → 리포트 선계산이 한 번도 안 �
 
   cd ai-server
   PYTHONPATH=. .venv/Scripts/python.exe scripts/e1_walkthrough.py \
-      --video ~/Downloads/<squat>.mp4 \
-      --ai-token "$(docker exec shadowfit-ai printenv AI_PUBLIC_TOKEN)"
+      --video ~/Downloads/<squat>.mp4
 
 선행: docker compose 3서비스가 떠 있고, exercise_references 에 정답지가 있어야 한다
 (V4 시드. 0행이면 rep 이 살아도 sync_rate 가 0 으로 떨어진다 — #192).
@@ -72,7 +71,8 @@ def main() -> int:
     p.add_argument("--video", required=True, help="스쿼트 영상 경로 (하체가 보여야 한다)")
     p.add_argument("--spring", default="http://localhost:8080")
     p.add_argument("--ai", default="http://localhost:8000")
-    p.add_argument("--ai-token", required=True, help="AI_PUBLIC_TOKEN")
+    # 옛 공개 토큰 자리. /pose 는 이제 세션 nonce 로 인증하므로 쓰지 않는다(B-4). 옛 호출을 깨지 않으려고 받기만 한다.
+    p.add_argument("--ai-token", default=None, help="(사용 안 함 — B-4 이후 /pose 는 세션으로 인증)")
     p.add_argument("--exercise-id", type=int, default=1)
     p.add_argument(
         "--fps",
@@ -179,7 +179,7 @@ def main() -> int:
     # 🔴 status 만 보면 정상으로 보인다. #196 이 지적한 함정이 정확히 이것이고, 이 드라이버도
     #    처음엔 여기 걸려 28프레임을 헛보냈다.
     probe = {"image": "", "exercise_type": "squat", "session_id": session_id}
-    ai_headers = {"Authorization": f"Bearer {args.ai_token}", "X-AI-Worker": ai_worker}
+    ai_headers = {"X-AI-Worker": ai_worker}
 
     # ── ③ 프레임 유입 ───────────────────────────────────────────────────────
     cap = cv2.VideoCapture(args.video)

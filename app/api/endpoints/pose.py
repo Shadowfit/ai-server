@@ -204,6 +204,27 @@ def _session_not_found(req: PoseRequest) -> PoseResponse:
     )
 
 
+def _owns_session(state, presented: str | None) -> bool:
+    """요청이 이 세션의 주인인가 — 세션 비밀값(session_nonce) 대조 (#187 안 (d)).
+
+    공개 토큰을 없앤 뒤(B-4) `/pose` 를 지키는 것은 이 대조 **하나**다. session_id 는 순차 정수라
+    추측되므로, 값을 몰라도 되는 분기는 남기지 않는다:
+
+    - 세션에 보관값이 없으면(None) **거절한다.** 예전에는 통과였다 — V8 이전 옛 세션을 재부착할 때를
+      위한 호환이었는데, 그런 세션은 타임아웃으로 이미 걷혔고 Spring 은 새 세션마다 값을 발급한다
+      (`SessionService`). 공개 토큰이 있을 때도 그 토큰은 번들에서 꺼낼 수 있었으니, 이 분기는
+      «session_id 만 맞히면 남의 세션에 프레임을 꽂는» 길이었다.
+    - 요청이 값을 안 보냈거나 틀리면 거절한다. 두 경우는 같은 응답이다 — 구분하면 «이 세션은
+      nonce 를 요구한다» 는 사실이 새어 나간다.
+
+    비교는 상수 시간(`secrets.compare_digest`). 값은 절대 로그에 남기지 않는다.
+    """
+    expected = state.session_nonce
+    if not expected or not presented:
+        return False
+    return secrets.compare_digest(presented, expected)
+
+
 def _authorize_frame(req: PoseRequest) -> PoseResponse | None:
     """디코딩 전에 거를 수 있는 것을 거른다. 통과면 None, 아니면 돌려줄 응답.
 
@@ -223,16 +244,14 @@ def _authorize_frame(req: PoseRequest) -> PoseResponse | None:
     if state is None:
         return _session_not_found(req)
 
-    # 세션 소유권 대조 (#187 안 (d)) — 상세 근거는 _detect_pose 안의 같은 검사 주석.
-    if state.session_nonce is not None:
-        presented = req.session_nonce
-        if presented is None or not secrets.compare_digest(presented, state.session_nonce):
-            # 값은 절대 로그에 남기지 않는다 — 남기면 로그를 읽는 사람이 그 세션의 소유자가 된다.
-            logger.warning(
-                "세션 %s 소유권 대조 실패 — 디코딩 전에 프레임을 버린다 (#187). 응답은 «세션 없음» 과 같다",
-                req.session_id,
-            )
-            return _session_not_found(req)
+    # 세션 소유권 대조 (#187 안 (d)) — 상세 근거는 _owns_session.
+    if not _owns_session(state, req.session_nonce):
+        # 값은 절대 로그에 남기지 않는다 — 남기면 로그를 읽는 사람이 그 세션의 소유자가 된다.
+        logger.warning(
+            "세션 %s 소유권 대조 실패 — 디코딩 전에 프레임을 버린다 (#187). 응답은 «세션 없음» 과 같다",
+            req.session_id,
+        )
+        return _session_not_found(req)
     return None
 
 
@@ -302,9 +321,7 @@ def _detect_pose(req: PoseRequest):
         # Only the owner may invalidate an in-flight repetition.
         missing_state = get_registry().get(req.session_id) if req.session_id is not None else None
         if (missing_state is not None and missing_state.exercise_type in ("lunge", "squat")
-                and (missing_state.session_nonce is None or
-                     (req.session_nonce is not None and secrets.compare_digest(
-                         req.session_nonce, missing_state.session_nonce)))):
+                and _owns_session(missing_state, req.session_nonce)):
             with missing_state.state_lock:
                 if missing_state.lunge_state is not None:
                     missing_state.lunge_state.invalidate("전신을 찾을 수 없습니다. 원위치에서 다시 준비해주세요.")
@@ -337,50 +354,25 @@ def _detect_pose(req: PoseRequest):
             message=f"세션 {req.session_id}가 시작되지 않았습니다 (StartAnalysis 먼저 호출 필요)",
         )
 
-    # 세션 소유권 대조 (이슈 #187 안 (d)).
-    #
-    # 여기까지 온 요청은 «토큰이 맞다» 까지만 증명됐다. 그 토큰은 앱 번들에 들어가므로 사실상
-    # 공개값이고, session_id 는 AUTO_INCREMENT 순차 정수라 추측된다 — 즉 이 대조가 없으면
-    # 토큰을 뽑은 누구나 남의 세션에 프레임을 꽂을 수 있다(그리고 그 데이터는 Spring DB 까지 간다).
+    # 세션 소유권 재확인 (이슈 #187 안 (d)) — 판정은 _owns_session.
     #
     # 🔴 **거절 응답이 «세션 없음» 과 같은 모양이어야 한다.** 여기서 «세션은 있는데 네 것이
     #    아니다» 라고 답하면, 공격자가 session_id 를 훑어 **살아있는 세션을 열거**할 수 있다 —
     #    막으려던 것의 절반을 응답으로 되돌려주는 셈이다. 구분은 서버 로그에만 남긴다.
     #
-    # 🟢 **2단계 — 강제.** 세션이 값을 갖고 있으면 요청도 맞는 값을 내야 한다. 1단계에서는
-    #    «요청이 값을 안 보냄» 도 통과였는데, 그 창이 곧 이 방어의 부재였다.
-    #
-    # ⚠️ **세션에 보관값이 없으면(state.session_nonce is None) 여전히 통과한다.** 구멍처럼
-    #    보이지만 **여기에 도달할 수 있는 세션이 사실상 없다.**
-    #
-    #    ① 배포 «후» 만들어진 세션은 항상 값을 갖는다(SessionService 가 무조건 발급한다).
-    #    ② 배포 «전» 세션의 상태는 이 registry 가 프로세스 메모리라 **재배포로 통째로 날아간다**
-    #       — 그런 요청은 이 검사에 닿기도 전에 위쪽 `state is None` 에서 떨어진다.
-    #    ③ 그래서 실제로 이 분기가 열리는 경로는 **재부착 하나**다: Spring 이 session_nonce 가
-    #       NULL 인 옛 행(V8 이전 세션)으로 ReattachAnalysis 를 보낼 때. 그 행들도 세션
-    #       타임아웃이 걷어간다.
-    #
-    #    즉 막아서 얻을 것이 없고(공격자가 NULL 보관값 상태를 만들 수단이 없다), 막으면 옛
-    #    세션을 되살리는 경로만 끊긴다.
-    #
     # ⚠️ 같은 대조를 _authorize_frame 이 디코딩 앞에서 이미 했다. 여기 남긴 것은 **추론하는 동안**
     #    세션이 지워졌다 다시 만들어지는(재부착) 경우를 위한 재확인이고, 값싸서 두 번 해도 된다.
-    if state.session_nonce is not None:
-        # compare_digest 는 str 을 받으므로 None 을 먼저 가른다. «안 보냄» 과 «틀림» 은
-        # 아래에서 같은 응답으로 합쳐진다 — 클라 입장에서 구분할 이유가 없고, 구분하면
-        # «이 세션은 nonce 를 요구한다» 는 사실이 새어 나간다.
-        presented = req.session_nonce
-        if presented is None or not secrets.compare_digest(presented, state.session_nonce):
-            # 값은 절대 로그에 남기지 않는다 — 남기면 로그를 읽는 사람이 그 세션의 소유자가 된다.
-            logger.warning(
-                "세션 %s 소유권 대조 실패 — 프레임을 버린다 (#187). 응답은 «세션 없음» 과 같다",
-                req.session_id,
-            )
-            return PoseResponse(
-                success=False,
-                skip_reason=PoseSkipReason.SESSION_NOT_FOUND,
-                message=f"세션 {req.session_id}가 시작되지 않았습니다 (StartAnalysis 먼저 호출 필요)",
-            )
+    if not _owns_session(state, req.session_nonce):
+        # 값은 절대 로그에 남기지 않는다 — 남기면 로그를 읽는 사람이 그 세션의 소유자가 된다.
+        logger.warning(
+            "세션 %s 소유권 대조 실패 — 프레임을 버린다 (#187). 응답은 «세션 없음» 과 같다",
+            req.session_id,
+        )
+        return PoseResponse(
+            success=False,
+            skip_reason=PoseSkipReason.SESSION_NOT_FOUND,
+            message=f"세션 {req.session_id}가 시작되지 않았습니다 (StartAnalysis 먼저 호출 필요)",
+        )
 
     analyzer = get_analyzer(state.exercise_type)
     if analyzer is None:

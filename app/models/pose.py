@@ -54,8 +54,8 @@ class PoseRequest(BaseModel):
     # "정상적인 단일 프레임 JPEG이라면 절대 안 넘을 상한"만 건다 — 20,000,000자
     # (base64 디코드 시 원본 ≈15MB) 는 어떤 폰 카메라의 원본 해상도·품질에서도 단일
     # 프레임이 도달하기 어려운 크기고, 이 상한이 막으려는 것은 «크게 찍힌 사진»이 아니라
-    # AI_PUBLIC_TOKEN(앱 번들에서 추출 가능, ai-auth-token-flow.md)만 있으면 누구나 반복
-    # 전송할 수 있는 임의 크기 페이로드다. 이전에는 이 필드에 상한이 전혀 없었고, nginx-ai
+    # 누구나 반복 전송할 수 있는 임의 크기 페이로드다(그때 인증은 앱 번들에서 추출 가능한 공개 토큰뿐이었다.
+    # 지금은 세션 nonce 가 지키지만, 크기 상한은 인증과 별개로 디코딩 전 방어선이다). 이전에는 이 필드에 상한이 전혀 없었고, nginx-ai
     # 의 기본 1MB 캡도 dev 한정(prod는 #552로 nginx-ai 자체가 없어 무제한이었다).
     image: str = Field(max_length=20_000_000, description="Base64 인코딩된 이미지")
     exercise_type: str = Field(

@@ -103,15 +103,10 @@ class Settings(BaseSettings):
     # AI→Spring 콜백)에만 쓴다. 클라이언트에 배포하면 안 된다 (이슈 #134).
     INTERNAL_API_TOKEN: str = ""
 
-    # 프론트 → AI HTTP 직결(분기 H2) 전용 토큰. 앱 번들에 배포되는 값이다.
-    #
-    # INTERNAL_API_TOKEN 과 **값을 분리한 이유**(이슈 #134, decisions/ai-auth-token-flow.md ㄱ):
-    # 예전엔 둘이 같은 값이라, 앱 번들에서 추출한 토큰으로 Spring 내부 gRPC(SavePoseDataBatch
-    # 등 4개 RPC)까지 칠 수 있었다. 값을 나누면 유출 피해가 AI HTTP 로 한정된다.
-    #
-    # ⚠️ 이 토큰도 여전히 번들에 들어간다 — "누구나 /pose 를 호출할 수 있다" 는 그대로다.
-    # 호출자 신원을 만드는 것은 별도 안(I2 세션 단기 토큰)이고 미결정이다.
-    AI_PUBLIC_TOKEN: str = ""
+    # 🗑 AI_PUBLIC_TOKEN(앱 번들에 넣던 정적 토큰)은 없앴다 (B-4, 2026-12, docs/tasks/39 B-4).
+    #    번들에 든 값은 누구나 꺼낼 수 있어 «비밀» 이 아니었다. 이제 `POST /pose` 는 세션별 비밀값
+    #    (session_nonce, Spring 이 세션마다 발급)으로만 연다 — middleware/auth.py 머리말 참고.
+    #    옛 .env 에 이 변수가 남아 있어도 아래 `extra: ignore` 라 무시된다.
 
     # Spring gRPC 서버 주소 (콜백 대상)
     BACKEND_GRPC_ADDRESS: str = "shadowfit-backend:6565"
@@ -195,7 +190,7 @@ class Settings(BaseSettings):
 
     # 세션 없는(`session_id` 미지정) `POST /pose` 를 받을지 (보안 점검 2026-12-02).
     #
-    # 세션 없이 오면 소유권(nonce)을 대조할 상대가 없다 — 앱 번들에서 꺼낸 `AI_PUBLIC_TOKEN` 하나로
+    # 세션 없이 오면 소유권(nonce)을 대조할 상대가 없다 — (그때는) 앱 번들에서 꺼낸 공개 토큰 하나로
     # 디코딩·MediaPipe 추론을 끝까지 시킬 수 있어, AI 서버를 공짜 자세 인식기로 쓰거나 과부하를
     # 걸 수 있었다. 앱(exercise.tsx)은 항상 세션을 싣고 보낸다 — 이 경로를 쓰는 것은 측정 rig
     # (`loadtest/measure_pose_frame_base64_cost.py`) 뿐이다. 그 rig 를 돌릴 때만 켠다.
@@ -223,33 +218,3 @@ def _assert_response_mode() -> None:
 _assert_response_mode()
 
 
-def _assert_tokens_separated() -> None:
-    """두 토큰이 같으면 **기동을 거부한다** (#230).
-
-    🔴 **주석만 있고 강제가 없었다.** 위 `AI_PUBLIC_TOKEN` 주석은 *"예전엔 둘이 같은 값이라,
-       앱 번들에서 추출한 토큰으로 Spring 내부 gRPC 까지 칠 수 있었다"* 는 **실제 사고 이력**
-       (#134)을 적어두고 있는데, 같은 값을 다시 넣는 것을 막는 코드는 없었다. compose 의
-       `${...:?}` 는 **값의 존재만** 본다.
-
-    즉 운영자가 «토큰 두 개 넣기 귀찮은데 같은 걸로» 하는 순간 #134 가 되돌아오고,
-    **아무도 알려주지 않는다.**
-
-    거부하는 쪽을 고른 이유는 이 프로젝트의 기존 규약과 같다 — 검출기 풀도 «근거가 없으면
-    기본값을 박지 말고 기동을 거부» 한다(`mediapipe_detector.get_pool`). 조용히 도는 것보다
-    안 뜨는 쪽이 낫다.
-
-    ⚠️ **빈 값은 여기서 막지 않는다.** 로컬·테스트가 토큰 없이 도는 경로가 있고, 그건 이
-    함수가 답할 질문이 아니다(운영 필수화는 compose 의 `:?` 가 맡는다).
-    """
-    a = settings.INTERNAL_API_TOKEN
-    b = settings.AI_PUBLIC_TOKEN
-    if a and b and a == b:
-        raise RuntimeError(
-            "🔴 INTERNAL_API_TOKEN 과 AI_PUBLIC_TOKEN 이 같다 (#230). "
-            "AI_PUBLIC_TOKEN 은 앱 번들에 배포되는 값이라, 같은 값을 쓰면 번들에서 추출한 "
-            "토큰으로 Spring 내부 gRPC 까지 통과한다 — 이슈 #134 가 그 사고였고 두 값을 "
-            "나눈 이유다. 서로 다른 무작위 값을 넣을 것 (.env.example 참고)."
-        )
-
-
-_assert_tokens_separated()
