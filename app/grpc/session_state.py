@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.core.pose_filter import LiveTargetContinuity
 from app.grpc import spring_client
 from app.core.lunge_analyzer import LungeState
 from app.core.squat_counter import SquatCounter
@@ -25,35 +26,32 @@ if TYPE_CHECKING:  # 타입 표기 전용 — 상태 모듈이 런타임에 분�
 
 logger = logging.getLogger(__name__)
 
-# rep 하나에 담길 수 있는 최대 프레임 수 (이슈 #91).
+# rep 버퍼(진행 중 rep 의 프레임) 상한 (이슈 #91·#160) — **시간**으로 건다 (2026-12-10).
 #
-# 🔴 이 값은 시간 상수가 아니다 — 제약 두 개를 혼자 진다 (이슈 #160).
+# 상한 방향: 세션당 메모리를 막아야 하니 작아야 한다 (#91 이 상한을 만든 이유 — 서서 쉬는 동안
+#           프레임이 쌓여 다음 rep 배치에 통째로 실리는 것).
+# 하한 방향: rep 의 하강 구간을 담아야 하니 커야 한다. 잘리면 대표 프레임 선택(가장 깊게 앉은 순간)이
+#           하강을 못 보고 고른다.
 #
-#   상한 방향: 세션당 메모리를 막아야 하니 **작아야** 한다 (#91 이 이 값을 만든 이유).
-#             deque(maxlen=) 로 쓰이므로 이 수가 곧 세션당 보관 프레임 상한이다.
-#   하한 방향: rep 의 하강 구간을 담아야 하니 **커야** 한다. 잘리면 대표 프레임 선택
-#             (가장 깊게 앉은 순간)이 하강을 못 보고 고른다.
+# 예전에는 «60장» 이었다. 그 값의 유효 근거는 «3.33fps(유입 상한) × 18초» 였고, 장수로 건 탓에
+# 입력이 빨라지면 하한 쪽이 먼저 조였다 — 온디바이스 좌표(초당 ~15장, ADR-0014)면 60장은 **4초** 다
+# (docs/decisions/on-device-landmarks-input-design.md §4). 그래서 그 18초를 그대로 시간으로 옮긴다.
+# 지금 사진 경로(유입 ≤3.33fps)에서는 동작이 같다 — 새 약속을 만들지 않는다.
 #
-# fps 가 오르면 둘이 충돌한다. 그래서 «지금 무엇이 구속하고 있는가» 를 같이 적어 둔다.
-#
-# 지금 구속하는 것: **없다(하한 쪽 여유가 매우 크다).** 아래 MIN_FRAME_INTERVAL_SEC 이
-# 유입을 3.33fps 로 묶으므로 60 프레임 = 18초 분량이고, rep 하나가 18초일 리 없다.
-#
-# ⚠️ 값 60 의 원래 근거는 «10fps × 6초» 였는데, 그 10fps 는 #143 이 유입 상한을 넣으면서
-#    (cac535a) 더 이상 도달할 수 없는 값이 됐다. 즉 **현재 유효 근거는 3.33fps × 18초**이고,
-#    이 여유는 전적으로 그 유입 상한에 기대고 있다. MIN_FRAME_INTERVAL_SEC 을 풀거나
-#    올리면 이 상수의 하한 쪽이 먼저 조인다 — 그때는 60 을 재검증할 것.
-#
-# 오판 방향은 안전한 쪽이다. 크게 잡으면 rep 이 아닌 프레임이 조금 섞일 뿐이지만,
-# 작게 잡으면 진짜 rep 의 앞부분이 잘려 대표 프레임 선택이 하강 구간을 못 보게 된다.
-# 다만 «크게 잡는 쪽» 의 대가가 메모리라는 것이 위 상한 방향이다 — 공짜가 아니다.
-MAX_REP_FRAMES = 60
+# REP_BUFFER_MAX_FRAMES 는 메모리 안전판이다 — 시각이 비정상(모두 같은 값 등)이라 시간 상한이
+# 안 걸릴 때 무한히 쌓이는 것만 막는다. 30fps × 18초.
+REP_BUFFER_WINDOW_SEC = 18.0
+REP_BUFFER_MAX_FRAMES = 540
 
 # 실시간 프레임 «수락» 상한 (이슈 #143 · ㄱ-2 안).
 #
-# 왜 필요한가: rep 판정 상수 3개(MIN_REP_FRAMES 4 · MAX_BOTTOM_FRAMES 15 · MAX_REP_FRAMES 60)가
-# 전부 «프레임 개수» 로 시간을 인코딩하는데, 개수를 초로 되돌리는 fps 가 코드로 고정돼 있지
-# 않다. 클라가 빨라지면 세 상수의 실효 시간이 전부 짧아지고, 오판 방향이 안전하지 않다 —
+# 왜 필요했나: 이 상한을 넣을 때(#143) rep 판정 상수 3개(MIN_REP_FRAMES 4 · MAX_BOTTOM_FRAMES 15 · MAX_REP_FRAMES 60)가
+# 전부 «프레임 개수» 로 시간을 인코딩했고, 개수를 초로 되돌리는 fps 가 코드로 고정돼 있지
+# 않았다.
+# 📌 2026-12-10 현재: 앞의 둘은 **이미 없다** — squat_counter·lunge_analyzer 가 `*_sec` 임계값과 dt 기반
+#    평활로 바뀌었다. 마지막(rep 버퍼)도 시간 상한(REP_BUFFER_WINDOW_SEC)으로 옮겼다. 그래도 이 상한은
+#    사진 경로에 남겨 둔다 — 평활 상수 등이 빠른 입력에서 맞는지는 아직 안 쟀다(온디바이스 설계 §10 0단계).
+#    아래 본문은 상한을 넣던 때의 기록이다. 클라가 빨라지면 세 상수의 실효 시간이 전부 짧아지고, 오판 방향이 안전하지 않다 —
 # #143 측정: 10fps 에서 바닥 체류 0.5초짜리 «정상» 스쿼트가 rep 0 으로 사라진다
 # (3fps 에서는 체류 4.3초까지 버틴다).
 #
@@ -117,6 +115,23 @@ class CompletedRep:
     feedback_message: str = ""
 
 
+class RepFrameBuffer(deque):
+    """진행 중 rep 의 프레임 버퍼 — 넣을 때마다 오래된 것을 **시간**으로 덜어낸다 (REP_BUFFER_WINDOW_SEC).
+
+    deque 를 그대로 쓰는 호출부(clear·popleft·list·len)는 바뀌지 않는다. 바뀐 것은 append 뿐이다:
+    새 프레임보다 REP_BUFFER_WINDOW_SEC 넘게 앞선 프레임과, REP_BUFFER_MAX_FRAMES 를 넘는 몫을 왼쪽부터 버린다.
+    예전 `deque(maxlen=60)` 의 «넘치면 가장 오래된 것부터 버린다» 와 방향이 같다.
+    """
+
+    def append(self, frame: "PerRepFrame") -> None:  # type: ignore[override]
+        super().append(frame)
+        newest = frame.timestamp_sec
+        while len(self) > 1 and newest - self[0].timestamp_sec > REP_BUFFER_WINDOW_SEC:
+            self.popleft()
+        while len(self) > REP_BUFFER_MAX_FRAMES:
+            self.popleft()
+
+
 @dataclass
 class SessionState:
     session_id: int
@@ -156,9 +171,7 @@ class SessionState:
     # 클라가 휴식 중 전송을 멈추면(#92) 평상시 유입은 사라지지만, 앱은 '예정된' 휴식만
     # 알기 때문에 예정 없는 멈춤에는 여전히 프레임이 흐른다. 그래서 이 상한은 #92와
     # 무관하게 필요하다 — 서버가 클라의 협조에 기대지 않는 하한이다.
-    current_rep_frames: deque[PerRepFrame] = field(
-        default_factory=lambda: deque(maxlen=MAX_REP_FRAMES)
-    )
+    current_rep_frames: "RepFrameBuffer" = field(default_factory=lambda: RepFrameBuffer())
 
     # 분석기 내부 상태 (StreamingSquatAnalyzer가 관리)
     rep_count: int = 0
@@ -226,6 +239,11 @@ class SessionState:
     # 판정되지 않았다**는 뜻이다.
     visibility_skip_count: int = 0
 
+    # 대상이 바뀐 것으로 보여 버린 프레임 (2026-12-10, 온디바이스 설계 §11). 가시성 스킵처럼
+    # accept_frame 을 통과한 뒤 떨어지므로 judged_frame_count 에서 같이 뺀다.
+    target_change_count: int = 0
+    target_continuity: LiveTargetContinuity = field(default_factory=LiveTargetContinuity)
+
     # --- 프레임 시각의 기준점 (#156) ---
     #
     # timestamp_sec 은 «세션 시작 기준 경과 초» 여야 한다 — 계약서·엔티티 주석·리포트 포맷이
@@ -256,7 +274,7 @@ class SessionState:
         가시성 스킵은 `accept_frame` 을 **통과한 뒤** 떨어지므로 `accepted_frame_count` 에
         들어가 있다. 그래서 «수락» 만 보면 판정된 것으로 오해한다 — 그 차이가 이 값이다.
         """
-        return self.accepted_frame_count - self.visibility_skip_count
+        return self.accepted_frame_count - self.visibility_skip_count - self.target_change_count
 
     @property
     def needs_intake_warning(self) -> bool:
@@ -267,7 +285,7 @@ class SessionState:
         그때가 바로 리포트가 전 필드 0 으로 끝나는 경우다(#196). 「가시성 스킵이 있을 때만」
         으로 걸면 제일 나쁜 경우를 정확히 놓친다.
         """
-        return self.judged_frame_count <= 0 or self.visibility_skip_count > 0
+        return self.judged_frame_count <= 0 or self.visibility_skip_count > 0 or self.target_change_count > 0
 
     @property
     def measurement_status(self) -> str:

@@ -23,6 +23,7 @@ class PoseSkipReason(StrEnum):
     # 입력 문제 — 프레임은 왔는데 쓸 수가 없다
     NO_POSE = "NO_POSE"                    # 사람을 못 찾았다
     LOW_VISIBILITY = "LOW_VISIBILITY"      # 관절 신뢰도 미달로 각도를 못 낸다
+    TARGET_CHANGED = "TARGET_CHANGED"      # 직전 프레임과 다른 사람(또는 거울 속 모습)으로 보인다 — 진행 중 시도 무효
 
     # 세션 문제 — 순서·상태가 틀렸다
     NO_LEASE = "NO_LEASE"                  # 검출기 배정 없음 (StartAnalysis 미호출 또는 풀 상한)

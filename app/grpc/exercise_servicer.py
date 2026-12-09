@@ -513,11 +513,12 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         #    0 으로 나오고 왜인지는 어디에도 안 남는다 — #196 이 겪은 것이 정확히 그 상태다.
         if state.needs_intake_warning:
             logger.warning(
-                "[#267] 판정에 들어간 프레임 %d개 (session=%s) — 수락 %d · 가시성 스킵 %d · 상한 드롭 %d%s",
+                "[#267] 판정에 들어간 프레임 %d개 (session=%s) — 수락 %d · 가시성 스킵 %d · 대상 변경 %d · 상한 드롭 %d%s",
                 state.judged_frame_count,
                 session_id,
                 state.accepted_frame_count,
                 state.visibility_skip_count,
+                state.target_change_count,
                 state.dropped_frame_count,
                 (
                     " 🔴 한 프레임도 판정되지 않았다"
