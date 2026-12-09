@@ -252,6 +252,10 @@ def _authorize_frame(req: PoseRequest) -> PoseResponse | None:
             req.session_id,
         )
         return _session_not_found(req)
+    # 입력 방식 고정 (온디바이스 설계 §5) — 좌표로 시작한 세션에 사진이 오면 거절한다. 응답은 «세션 없음» 과 같다.
+    if state.input_source not in (None, "server"):
+        logger.warning("세션 %s 는 %s 입력으로 시작했다 — 사진 프레임을 거절한다 (§5)", req.session_id, state.input_source)
+        return _session_not_found(req)
     return None
 
 
@@ -395,6 +399,11 @@ def _detect_pose(req: PoseRequest):
         # 스켈레톤 오버레이가 아니다. 즉 화면은 클라가 보내는 속도 그대로 부드럽고, 판정만
         # 상한을 탄다. MediaPipe 추론 자체를 아끼는 것은 별건이다(#92) — 그건 유입 «양» 의
         # 문제이고 여기는 «속도» 다.
+        if state.input_source is None:
+            state.input_source = "server"
+        elif state.input_source != "server":
+            # 추론 도중 좌표 경로가 먼저 세션을 잡은 드문 경우 — 위 _authorize_frame 과 같은 거절.
+            return _session_not_found(req)
         if not accept_frame(state, received_at):
             if state.dropped_frame_count == 1:
                 # 세션당 한 번만 남긴다. 드롭은 매 프레임 일어날 수 있어서 그대로 두면 로그가
@@ -538,6 +547,31 @@ def _detect_pose(req: PoseRequest):
     if rep_event is None:
         return no_rep_response
 
+    finish_rep(state, rep_event, rep_frames_snapshot)
+
+    return PoseResponse(
+        success=True,
+        landmarks=landmarks,
+        image_aspect_ratio=image_aspect,
+        angles=angles,
+        rep_count=state.rep_count,
+        rejected_count=_rejected_count(state),
+        rep_completed=True,
+        sync_rate=rep_event.sync_rate if state.exercise_type != "lunge" else None,
+        lunge=lunge_progress,
+        squat=squat_progress,
+        message=coaching_message,
+    )
+
+
+def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buffer_cleared: bool = False) -> None:
+    """rep 완성 뒤처리 — Spring 전송·BACK_BENT·재전송·completed_reps. **세션 락 밖에서** 부른다.
+
+    사진 경로(`/pose`)와 좌표 경로(`/pose/frames`, 2026-12-10)가 같이 쓴다 — 두 경로가 Spring 에 보내는 내용이
+    갈리지 않게 한 곳에 둔다. 버퍼 정리 규칙: 런지는 호출부가 스냅샷 직후 이미 비웠고, 그 밖은 여기서 스냅샷한 만큼만
+    왼쪽에서 덜어낸다. 🔴 좌표 경로는 묶음 처리 중 스냅샷 직후 버퍼를 비우고 **다음 rep 프레임을 이미 넣었으므로**
+    `buffer_cleared=True` 로 불러 덜어내기를 건너뛴다 — 안 그러면 다음 rep 의 앞부분을 지운다.
+    """
     # 락 밖 — Spring 전송(gRPC)은 다른 세션은 물론 이 세션의 다음 프레임도 막지 않는다.
     pose_data_list = [
         exercise_pb2.PoseDataRequest(
@@ -613,7 +647,7 @@ def _detect_pose(req: PoseRequest):
                 feedback_message=rep_event.feedback_message,
             )
         )
-        if state.exercise_type != "lunge":
+        if state.exercise_type != "lunge" and not buffer_cleared:
             for _ in range(len(rep_frames_snapshot)):
                 if not state.current_rep_frames:
                     break
@@ -624,18 +658,4 @@ def _detect_pose(req: PoseRequest):
         state.session_id,
         rep_event.rep_number,
         rep_event.sync_rate,
-    )
-
-    return PoseResponse(
-        success=True,
-        landmarks=landmarks,
-        image_aspect_ratio=image_aspect,
-        angles=angles,
-        rep_count=state.rep_count,
-        rejected_count=_rejected_count(state),
-        rep_completed=True,
-        sync_rate=rep_event.sync_rate if state.exercise_type != "lunge" else None,
-        lunge=lunge_progress,
-        squat=squat_progress,
-        message=coaching_message,
     )

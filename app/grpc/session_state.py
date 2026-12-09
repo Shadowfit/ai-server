@@ -244,6 +244,23 @@ class SessionState:
     target_change_count: int = 0
     target_continuity: LiveTargetContinuity = field(default_factory=LiveTargetContinuity)
 
+    # ── 입력 방식 (온디바이스 설계 §5, 2026-12-10) ─────────────────────────────
+    # 세션의 입력은 **첫 프레임이 정한다** — "server"(사진 `/pose`) 또는 "device"(좌표 `/pose/frames`).
+    # 두 경로는 시계가 달라(서버 도착 vs 앱 촬영) 섞으면 분석기의 dt 가 음수·거대값이 된다. 다른 경로로
+    # 오면 «세션 없음» 과 같은 모양으로 거절한다.
+    input_source: str | None = None
+    pose_model: str | None = None
+    # 좌표 경로의 시각 기준 — 세션 첫 좌표 프레임의 t_ms 가 0 이다(§3). 재부착은 새 SessionState 라 새 기준을 잡는다.
+    device_t0_ms: int | None = None
+    device_last_t_ms: int | None = None
+    device_aspect_ratio: float | None = None
+    # 남용 방어 — 서버 도착 시각 기준 창 안의 수락 장수(§4). 판정 상수가 아니다.
+    device_window_start_mono: float | None = None
+    device_window_count: int = 0
+    # 시계 어긋남 점검(§3·§7) — «촬영 경과 − 도착 경과» 의 최댓값. 판정은 막지 않고 기록만 한다(기준값은 실기기 측정 뒤).
+    device_first_arrival_mono: float | None = None
+    device_clock_lead_max_sec: float = 0.0
+
     # --- 프레임 시각의 기준점 (#156) ---
     #
     # timestamp_sec 은 «세션 시작 기준 경과 초» 여야 한다 — 계약서·엔티티 주석·리포트 포맷이
