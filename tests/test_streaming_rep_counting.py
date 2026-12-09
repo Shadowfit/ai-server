@@ -15,7 +15,7 @@
 import unittest
 
 from app.core.squat_analyzer import StreamingSquatAnalyzer
-from app.grpc.session_state import MAX_REP_FRAMES, PerRepFrame, SessionState
+from app.grpc.session_state import REP_BUFFER_WINDOW_SEC, PerRepFrame, SessionState
 
 from tests.test_squat_analyzer import _frame
 
@@ -113,15 +113,18 @@ class StreamingRepCountingTests(unittest.TestCase):
             angles, _, rep_event, _, _ = analyzer.process_frame(state, _frame(knee_angle), timestamp_sec=i / 3)
             if angles is not None:
                 state.current_rep_frames.append(
-                    PerRepFrame(timestamp_sec=0.0, joint_coordinates="{}", angles=angles)
+                    PerRepFrame(timestamp_sec=i / 3, joint_coordinates="{}", angles=angles)
                 )
             if rep_event is not None:
                 batch_sizes.append(len(state.current_rep_frames))
+                frames = list(state.current_rep_frames)
+                batch_span = frames[-1].timestamp_sec - frames[0].timestamp_sec
                 state.current_rep_frames.clear()
 
         self.assertEqual(len(batch_sizes), 1, "rep 은 1회 집계돼야 한다")
+        # 상한은 시간이다(2026-12-10) — 배치의 첫·끝 프레임 간격이 창을 넘으면 유휴 구간이 실려 나간 것이다.
         self.assertLessEqual(
-            batch_sizes[0], MAX_REP_FRAMES,
+            batch_span, REP_BUFFER_WINDOW_SEC,
             f"배치가 상한을 넘었다 — 유휴 프레임 {idle_frames}개가 실려 나갔다",
         )
         self.assertLess(

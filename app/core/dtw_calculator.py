@@ -15,7 +15,7 @@ from app.utils.constants import DEFAULT_SYNC_GOOD, DEFAULT_SYNC_WARN
 DENSIFY_STEP_SEC = 1.0 / 12.0
 # 시각을 모를 때 가정하는 사용자 프레임 간격(초) — 앱 전송 주기 ~3fps(exercise.tsx intervalMs=330).
 DEFAULT_USER_FRAME_SEC = 1.0 / 3.0
-# 편 결과 점 수의 상한 — 정상 반복(버퍼 상한 MAX_REP_FRAMES=60 ≈ 20초 → ~240점)과는 무관하고,
+# 편 결과 점 수의 상한 — 정상 반복(rep 버퍼 상한 REP_BUFFER_WINDOW_SEC=18초 → ~216점)과는 무관하고,
 # 기준점이 다른 시각이 섞여 들어와 구간이 비정상적으로 길어졌을 때 수만 점이 생기는 것만 막는다.
 DENSIFY_MAX_POINTS = 1024
 

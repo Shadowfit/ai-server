@@ -329,6 +329,7 @@ def _detect_pose(req: PoseRequest):
                 if missing_state.squat_counter is not None:
                     missing_state.squat_counter.invalidate()
                     missing_state.current_rep_frames.clear()
+                missing_state.target_continuity.reset()
         return PoseResponse(
             success=False,
             skip_reason=PoseSkipReason.NO_POSE,
@@ -401,7 +402,7 @@ def _detect_pose(req: PoseRequest):
                 logger.warning(
                     "[#143] 프레임 유입이 상한(%.0fms)을 넘어 초과분을 드롭한다 (session=%s). "
                     "클라 전송 간격이 규약(exercise.tsx intervalMs=330)보다 빨라졌다는 뜻이다 — "
-                    "판정 상수 4/15/60 은 3fps 에서만 검증돼 있다.",
+                    "판정이 빠른 입력에서 맞는지는 아직 안 쟀다(온디바이스 설계 §10).",
                     MIN_FRAME_INTERVAL_SEC * 1000,
                     req.session_id,
                 )
@@ -415,6 +416,29 @@ def _detect_pose(req: PoseRequest):
                 landmarks=landmarks,
                 image_aspect_ratio=image_aspect,
                 message="유입 속도 상한 초과 — 분석 스킵",
+                rep_count=state.rep_count,
+                rejected_count=_rejected_count(state),
+            )
+
+        # 대상 연속성 (2026-12-10, 온디바이스 설계 §11) — 직전 판정 프레임과 몸통이 순간이동했으면 다른
+        # 사람(또는 거울 속 모습)으로 보고 이 프레임을 버린다. 진행 중 시도는 NO_POSE 와 같이 무효화한다 —
+        # 두 사람의 동작이 이어 붙어 rep 하나로 세지는 것을 막는다. 완성된 횟수는 건드리지 않는다.
+        if not state.target_continuity.check(landmarks, image_aspect):
+            state.target_change_count += 1
+            if state.target_change_count == 1:
+                logger.warning("[§11] 대상이 바뀐 것으로 보이는 프레임 — 진행 중 시도 무효화 (session=%s)",
+                               req.session_id)
+            if state.lunge_state is not None:
+                state.lunge_state.invalidate("다른 사람이 감지됐어요. 화면에 한 명만 서서 다시 준비해주세요.")
+            if state.squat_counter is not None:
+                state.squat_counter.invalidate("다른 사람이 감지됐어요. 화면에 한 명만 서서 다시 준비해주세요.")
+            state.current_rep_frames.clear()
+            return PoseResponse(
+                success=False,
+                skip_reason=PoseSkipReason.TARGET_CHANGED,
+                landmarks=landmarks,
+                image_aspect_ratio=image_aspect,
+                message="대상이 바뀐 것으로 보여 분석 스킵",
                 rep_count=state.rep_count,
                 rejected_count=_rejected_count(state),
             )
