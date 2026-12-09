@@ -1,7 +1,11 @@
-"""실촬영 영상을 3fps 로 재생해 «앱이 받는 것과 같은 모양» 의 좌표 기록(JSON)으로 내보낸다.
+"""실촬영 영상을 3fps(기본) 로 재생해 «앱이 받는 것과 같은 모양» 의 좌표 기록(JSON)으로 내보낸다.
 
 python scripts/export_landmarks.py squat ../samples/validation/2026-09-21/squat_normal_01.mp4 out.json
 python scripts/export_landmarks.py lunge ../samples/validation/lunge_normal_01.mp4 out.json
+python scripts/export_landmarks.py squat ../samples/validation/2026-09-21/squat_normal_01.mp4 out.15fps.json --fps 15
+
+--fps: 온디바이스 좌표 경로(ADR-0014) 0단계 — 같은 영상을 3fps·15fps 로 뽑아 정확도를 비교한다
+(docs/decisions/on-device-landmarks-input-design.md §9-4). 기본 3 은 지금 앱의 사진 전송 주기다.
 
 3D 운동 비교(frontend/lib/motion)를 «실제 데이터» 로 검증하려는 용도다. 앱은 AI 응답의
 landmarks·image_aspect_ratio·rep_count 를 프레임마다 기록하는데, 이 스크립트는 같은 분석기
@@ -28,7 +32,7 @@ from app.grpc.session_state import SessionState
 SAMPLE_FPS = 3.0
 
 
-def export(exercise: str, video_path: Path) -> dict:
+def export(exercise: str, video_path: Path, sample_fps: float = SAMPLE_FPS) -> dict:
     video = cv2.VideoCapture(str(video_path))
     fps = video.get(cv2.CAP_PROP_FPS)
     if not video.isOpened() or not math.isfinite(fps) or fps <= 0:
@@ -48,7 +52,7 @@ def export(exercise: str, video_path: Path) -> dict:
             index += 1
             if timestamp + 1e-9 < next_time:
                 continue
-            next_time = timestamp + 1 / SAMPLE_FPS
+            next_time = timestamp + 1 / sample_fps
             aspect = image.shape[1] / image.shape[0]
             landmarks = detector.detect(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
             if exercise == "squat":
@@ -71,18 +75,26 @@ def export(exercise: str, video_path: Path) -> dict:
         video.release()
         detector.close()
     return {"exercise": exercise, "source": video_path.name, "aspect": round(aspect or 0, 4),
-            "frames": frames}
+            "sample_fps": sample_fps, "frames": frames}
 
 
 def main() -> int:
-    if len(sys.argv) != 4 or sys.argv[1] not in ("squat", "lunge"):
+    args = sys.argv[1:]
+    sample_fps = SAMPLE_FPS
+    if len(args) == 5 and args[3] == "--fps":
+        try:
+            sample_fps = float(args[4])
+        except ValueError:
+            sample_fps = -1.0
+        args = args[:3]
+    if len(args) != 3 or args[0] not in ("squat", "lunge") or not (0 < sample_fps <= 60):
         print(__doc__)
         return 2
-    result = export(sys.argv[1], Path(sys.argv[2]))
-    Path(sys.argv[3]).write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+    result = export(args[0], Path(args[1]), sample_fps)
+    Path(args[2]).write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")),
                                  encoding="utf-8")
     detected = sum(f["lm"] is not None for f in result["frames"])
-    print(f"{result['source']}: {len(result['frames'])}프레임 중 {detected} 검출, "
+    print(f"{result['source']} ({sample_fps:g}fps): {len(result['frames'])}프레임 중 {detected} 검출, "
           f"횟수 {result['frames'][-1]['reps']}, 비율 {result['aspect']}")
     return 0
 
