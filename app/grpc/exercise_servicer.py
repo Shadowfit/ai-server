@@ -511,6 +511,12 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         #    **앞에서** 반환하므로 세 카운터가 전부 0 이고, 그러면 위 #143 로그도 이 로그도
         #    안 찍혀 **StopAnalysis 가 프레임 유입에 대해 아무 말도 안 한다.** 리포트만 전 필드
         #    0 으로 나오고 왜인지는 어디에도 안 남는다 — #196 이 겪은 것이 정확히 그 상태다.
+        if state.input_source == "device":
+            # 좌표 입력 세션(온디바이스 설계 §6) — 어느 모델로 찍었는지와 시계 어긋남(§3·§7)을 남긴다. 기준값은 실기기 측정 뒤.
+            logger.info(
+                "세션 %s 좌표 입력 요약 — pose_model=%s · 촬영 시각이 도착보다 앞선 최대 %.1f초",
+                session_id, state.pose_model, state.device_clock_lead_max_sec,
+            )
         if state.needs_intake_warning:
             logger.warning(
                 "[#267] 판정에 들어간 프레임 %d개 (session=%s) — 수락 %d · 가시성 스킵 %d · 대상 변경 %d · 상한 드롭 %d%s",

@@ -25,6 +25,11 @@ class PoseSkipReason(StrEnum):
     LOW_VISIBILITY = "LOW_VISIBILITY"      # 관절 신뢰도 미달로 각도를 못 낸다
     TARGET_CHANGED = "TARGET_CHANGED"      # 직전 프레임과 다른 사람(또는 거울 속 모습)으로 보인다 — 진행 중 시도 무효
 
+    # 좌표 입력(`/pose/frames`, 온디바이스 설계 §3) 전용 — 앱이 준 촬영 시각·화면비가 규칙을 어겼다
+    OUT_OF_ORDER = "OUT_OF_ORDER"          # 촬영 시각이 앞 프레임(직전 묶음 포함)보다 크지 않다
+    TOO_DENSE = "TOO_DENSE"                # 앞 프레임과 20ms 미만 — 카메라가 낼 수 없는 간격
+    ASPECT_CHANGED = "ASPECT_CHANGED"      # 세션 중 화면비가 바뀌었다(화면 회전은 세션 재시작)
+
     # 세션 문제 — 순서·상태가 틀렸다
     NO_LEASE = "NO_LEASE"                  # 검출기 배정 없음 (StartAnalysis 미호출 또는 풀 상한)
     SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
@@ -144,3 +149,85 @@ class PoseResponse(BaseModel):
     sync_rate: float | None = None
     lunge: LungeProgress | None = None
     squat: SquatProgress | None = None
+
+
+# ── 좌표 입력 `POST /pose/frames` (2026-12-10, docs/decisions/on-device-landmarks-input-design.md §2) ──
+#
+# 폰이 MediaPipe 를 돌려 관절 좌표만 보낸다. 판정은 서버가 그대로 한다(ADR-0014 A안).
+# 값 범위 검사는 «실수와 값싼 조작» 까지만 막는다 — 가짜 좌표를 막지는 못한다(설계 §7).
+
+FRAMES_MAX_PER_REQUEST = 10
+FRAMES_BODY_LIMIT_BYTES = 64 * 1024
+_LANDMARK_COUNT = 33
+
+
+class DeviceFrame(BaseModel):
+    """폰이 찍은 프레임 하나. `lm` 이 None 이면 사람을 못 찾은 프레임이다 — 빼지 말고 보낸다(진행 중 시도 무효화)."""
+
+    t_ms: int = Field(..., ge=0, description="촬영 시각(앱 단조 시계, ms). 기준점은 아무거나 — 서버가 세션 첫 프레임을 0 으로 옮긴다")
+    lm: list[tuple[float, float, float, float]] | None = Field(
+        None, min_length=_LANDMARK_COUNT, max_length=_LANDMARK_COUNT,
+        description="33 × [x, y, z, visibility]. 카메라 원본 기준·위가 위인 이미지 좌표(전면 카메라 좌우 반전은 앱이 풀어서 보낸다)",
+    )
+
+    def model_post_init(self, __context) -> None:  # noqa: D401 — 값 범위 검사
+        if self.lm is None:
+            return
+        for x, y, z, v in self.lm:
+            # MediaPipe 는 화면 밖 관절을 0~1 밖으로 낸다 — 그래서 -0.5~1.5 까지 받는다.
+            if not (-0.5 <= x <= 1.5 and -0.5 <= y <= 1.5):
+                raise ValueError("x·y 는 -0.5~1.5 범위여야 합니다")
+            if not (-10.0 <= z <= 10.0):
+                raise ValueError("z 는 -10~10 범위여야 합니다")
+            if not (0.0 <= v <= 1.0):
+                raise ValueError("visibility 는 0~1 범위여야 합니다")
+
+    def landmarks(self) -> list["Landmark"] | None:
+        if self.lm is None:
+            return None
+        return [Landmark(index=i, x=x, y=y, z=z, visibility=v) for i, (x, y, z, v) in enumerate(self.lm)]
+
+
+class PoseFramesRequest(BaseModel):
+    session_id: int
+    session_nonce: str | None = None
+    source: Literal["device"] = "device"
+    pose_model: Literal["blazepose_lite", "blazepose_full", "blazepose_heavy"]
+    image_aspect_ratio: float = Field(..., gt=0.2, lt=5.0, description="좌표를 정규화한 프레임의 너비/높이(회전 반영 후)")
+    frames: list[DeviceFrame] = Field(..., min_length=1, max_length=FRAMES_MAX_PER_REQUEST)
+
+
+class FrameSkip(BaseModel):
+    t_ms: int
+    reason: PoseSkipReason
+
+
+class FrameEvent(BaseModel):
+    """묶음 안에서 일어난 일 — **일어난 순서대로** 싣는다. 앱은 차례로 재생한다(소리·음성·진동)."""
+
+    t_ms: int
+    type: Literal["REP_COMPLETED", "REJECTED", "COACHING"]
+    rep_count: int | None = None
+    sync_rate: float | None = None
+    reason: str | None = None
+    message: str | None = None
+
+
+class PoseFramesResponse(BaseModel):
+    """묶음 응답. 끝의 rep_count·squat·lunge 는 묶음 마지막 프레임 직후 상태(화면 표시용).
+
+    세션 문제(SESSION_NOT_FOUND·UNSUPPORTED_EXERCISE)면 success=False 로 묶음 전체를 거절한다 — 모양은 `/pose` 의
+    «세션 없음» 과 같다(#187·#605 열거 방지). landmarks·angles 는 돌려주지 않는다 — 폰이 이미 가졌다.
+    """
+
+    success: bool = True
+    skip_reason: PoseSkipReason | None = None
+    message: str | None = None
+    accepted: int = 0
+    skipped: list[FrameSkip] = Field(default_factory=list)
+    events: list[FrameEvent] = Field(default_factory=list)
+    rep_count: int | None = None
+    rejected_count: int | None = None
+    squat: SquatProgress | None = None
+    lunge: LungeProgress | None = None
+    sync_rate: float | None = None
