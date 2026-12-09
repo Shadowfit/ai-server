@@ -694,6 +694,8 @@ def _send_complete_analysis(state) -> None:
         # 재부착이 없었던 세션에서는 rep_count == len(completed_reps) 라 값이 달라지지 않는다.
         total_reps = state.rep_count
         measurement_status = state.measurement_status
+        analysis_source = state.input_source
+        pose_model = state.pose_model
 
     if not reps:
         avg = max_v = min_v = 0.0
@@ -716,4 +718,7 @@ def _send_complete_analysis(state) -> None:
         calories_burned=0.0,  # 칼로리 계산은 추후
         # total_reps 가 0 인 «이유» — 사람이 안 잡혔는지, 하체가 화면 밖이었는지, 동작이 반복으로 인정되지 않았는지.
         measurement_status=measurement_status,
+        # 프레임 입력 방식과 관절 모델 (온디바이스 설계 §6) — Spring 이 세션 행에 남긴다.
+        analysis_source=analysis_source,
+        pose_model=pose_model,
     )
