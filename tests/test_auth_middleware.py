@@ -48,6 +48,10 @@ def _make_client() -> TestClient:
     async def pose():
         return {"ok": True}
 
+    @app.post("/api/v1/pose/frames")
+    async def pose_frames():
+        return {"ok": True}
+
     @app.get("/api/v1/diag/frame-path")
     async def diag():
         return {"enabled": False}
@@ -92,6 +96,23 @@ def test_pose_requires_internal_token_when_stateless_is_on():
 
 
 # ── 그 밖의 비공개 경로: 내부 토큰만 ─────────────────────────────────────────
+
+
+def test_pose_frames_needs_no_bearer_header():
+    """앱의 좌표 경로도 세션으로 연다 — 처음엔 목록에서 빠져 실제 서버에서 전부 401 이었다(#266 E1 좌표 모드가 잡음)."""
+    client = _make_client()
+    res = client.post("/api/v1/pose/frames")
+    assert res.status_code == 200, res.text
+
+
+def test_pose_frames_stays_session_gated_when_stateless_is_on():
+    """세션 없는 측정 모드는 사진 경로에만 있다 — 그 설정이 좌표 경로를 내부 토큰 뒤로 숨기면 안 된다."""
+    client = _make_client()
+    settings.POSE_ALLOW_STATELESS = True
+    try:
+        assert client.post("/api/v1/pose/frames").status_code == 200
+    finally:
+        settings.POSE_ALLOW_STATELESS = False
 
 
 def test_other_paths_accept_internal_token():
