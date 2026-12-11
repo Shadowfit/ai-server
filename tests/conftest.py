@@ -12,3 +12,20 @@ def _no_late_complete_retry_by_default(monkeypatch):
     연결을 시도한다 — 시험 사이로 새는 비결정적 소음이다. 느린 재시도를 보는 시험(`test_complete_late_retry.py`)만 이 값을 올려 쓴다.
     """
     monkeypatch.setattr(settings, "COMPLETE_RETRY_WINDOW_SEC", 0)
+
+
+class _InlinePool:
+    """제출하자마자 그 자리에서 돈다 — 전송 큐(#676)를 동기로 만들어, 요청이 끝난 뒤 바로 Spring 호출을 확인하는 시험이 그대로 돈다."""
+
+    def submit(self, fn, *args) -> None:
+        fn(*args)
+
+
+@pytest.fixture(autouse=True)
+def _inline_session_sender():
+    """rep 전송 큐를 기본으로 동기로 돌린다. 큐가 «응답을 기다리게 하지 않는다» 는 것 자체는 `test_session_sender.py` 가 본다."""
+    from app.grpc import session_sender
+
+    session_sender.set_session_sender(session_sender.SessionSendQueue(_InlinePool()))
+    yield
+    session_sender.set_session_sender(None)

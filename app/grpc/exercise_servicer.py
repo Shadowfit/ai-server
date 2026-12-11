@@ -679,6 +679,15 @@ def _send_complete_analysis(state) -> None:
     # 더 없다 — 마지막으로 한 번 더 비워본다 (#193 재전송,
     # feedback-batch-retransmission.md §7). 이 시도도 실패하면 허용되는 손실로 둔다.
     from app.api.endpoints.pose import flush_pending_feedback
+    from app.grpc.session_sender import get_session_sender
+
+    # rep 마다의 전송은 응답 뒤 전송 큐로 나간다(#676) — 그 세션 줄이 다 돌기 전에 완료 보고를 보내면 리포트가 마지막 rep 을
+    # 빠뜨린 채 만들어질 수 있다. 그래서 먼저 기다린다. 상한을 넘기면 기다리지 않고 보낸다(완료 보고를 잃는 쪽이 더 나쁘다).
+    if not get_session_sender().wait_idle(state.session_id, settings.STOP_SEND_DRAIN_TIMEOUT_SEC):
+        logger.warning(
+            "세션 %s 종료 — rep 전송 %d건이 %.0f초 안에 안 끝나 기다리지 않고 완료 보고를 보낸다",
+            state.session_id, get_session_sender().pending(state.session_id), settings.STOP_SEND_DRAIN_TIMEOUT_SEC,
+        )
 
     flush_pending_feedback(state)
 

@@ -47,6 +47,21 @@ class Settings(BaseSettings):
     def complete_callback_workers(self) -> int:
         return self.COMPLETE_CALLBACK_WORKERS or self.GRPC_MAX_WORKERS
 
+    # rep 마다의 AI → Spring 전송(SavePoseDataBatch·피드백 재전송·미인정 기록)을 응답 뒤에서 보내는 스레드 수 (#676).
+    # 0 이면 GRPC_MAX_WORKERS 와 같게 — 위 COMPLETE_CALLBACK_WORKERS 와 같은 근거다(Spring 이 정상이면 전송 하나가
+    # 수 ms 라 이 수로 넉넉하고, 더 필요해지는 건 Spring 이 느릴 때뿐인데 그때 늘리는 것이 #614 의 실패 경로다).
+    # 세션끼리는 작업 하나씩 번갈아 돈다(app/grpc/session_sender.py). ⚠️ 실측으로 고른 수는 아니다.
+    REP_SEND_WORKERS: int = Field(default=0, ge=0)
+
+    def rep_send_workers(self) -> int:
+        return self.REP_SEND_WORKERS or self.GRPC_MAX_WORKERS
+
+    # 세션 종료 때 CompleteAnalysis 를 보내기 전에, 그 세션의 남은 rep 전송이 끝나기를 기다리는 상한(초) (#676).
+    # 근거: 전송 하나의 최악이 3회 × BACKEND_GRPC_TIMEOUT_SECONDS(5초) + 백오프 4초 = 19초이고, 종료 직전에 남는 것은
+    # 보통 마지막 rep 의 묶음 하나와 피드백 재전송이다 — 그 하나가 끝까지 재시도할 시간에 여유를 둔 값이다.
+    # 넘기면 기다리지 않고 완료 보고를 보낸다(완료 보고를 잃는 쪽이 rep 하나를 늦게 보내는 쪽보다 나쁘다). 0 이면 안 기다린다.
+    STOP_SEND_DRAIN_TIMEOUT_SEC: float = Field(default=30.0, ge=0)
+
     # 방치된 세션 정리 (session_reaper) — Spring 의 StopAnalysis 가 안 오는 경우의 안전망.
     #
     # 🔴 **상한이 아니라 하한이 근거다.** 이 값은 Spring 의 최악 타임아웃보다 길어야 한다: 활동 기록이 없는 세션은
