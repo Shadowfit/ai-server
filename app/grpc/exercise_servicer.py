@@ -514,8 +514,9 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         if state.input_source == "device":
             # 좌표 입력 세션(온디바이스 설계 §6) — 어느 모델로 찍었는지와 시계 어긋남(§3·§7)을 남긴다. 기준값은 실기기 측정 뒤.
             logger.info(
-                "세션 %s 좌표 입력 요약 — pose_model=%s · 촬영 시각이 도착보다 앞선 최대 %.1f초",
+                "세션 %s 좌표 입력 요약 — pose_model=%s · 촬영 시각이 도착보다 앞선 최대 %.1f초 · 빈 구간(>1초) %d번 합 %.1f초",
                 session_id, state.pose_model, state.device_clock_lead_max_sec,
+                state.device_gap_count, state.device_gap_total_ms / 1000,
             )
         if state.needs_intake_warning:
             logger.warning(

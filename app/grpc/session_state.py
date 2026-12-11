@@ -260,6 +260,10 @@ class SessionState:
     # 시계 어긋남 점검(§3·§7) — «촬영 경과 − 도착 경과» 의 최댓값. 판정은 막지 않고 기록만 한다(기준값은 실기기 측정 뒤).
     device_first_arrival_mono: float | None = None
     device_clock_lead_max_sec: float = 0.0
+    # 촬영 시각의 빈 구간(#643) — 앞 프레임과 DEVICE_GAP_MS 넘게 벌어진 횟수와 그 길이 합. 묶음 유실(앱이 끝내 못 보냄)·
+    # 앱 쪽 적체 버림·앱 멈춤이 여기로 보인다. 판정은 막지 않고 세션 끝 로그에만 남긴다(기준값은 실기기 측정 뒤).
+    device_gap_count: int = 0
+    device_gap_total_ms: int = 0
 
     # --- 프레임 시각의 기준점 (#156) ---
     #

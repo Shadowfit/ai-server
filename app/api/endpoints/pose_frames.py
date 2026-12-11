@@ -52,6 +52,10 @@ MIN_CAPTURE_GAP_MS = 20
 # 넘지 않게 창을 2초로 잡았다. 판정 상수가 아니다.
 DEVICE_RATE_WINDOW_SEC = 2.0
 DEVICE_RATE_MAX_FRAMES = 60
+# 빈 구간으로 셀 촬영 간격(#643). 앱은 사람이 없어도 프레임을 보내므로(NO_POSE) 정상 간격은 1/fps — 가장 느린 좌표 모드(5fps)도
+# 200ms 다. 1초를 넘게 비면 묶음이 여럿 빠졌거나 앱이 멈췄던 것이다. 1초 아래(15fps 묶음 하나 ≈ 0.4초)는 안 센다 — rep 판정이
+# 프레임 여럿의 중복으로 흡수하는 크기라(ai-frame-path-backpressure.md 갈림길 D), 세어도 판단이 안 바뀐다. 판정 상수가 아니라 세는 기준이다.
+DEVICE_GAP_MS = 1000
 # 화면비가 이만큼 넘게 바뀌면 다른 화면으로 본다 — 같은 화면도 반올림으로 조금은 흔들린다.
 _ASPECT_TOLERANCE = 0.02
 
@@ -142,6 +146,9 @@ def _process_batch(state, analyzer, req: PoseFramesRequest, now: float) -> _Batc
             state.device_aspect_ratio = aspect
             # 리포트 시각의 기준점 — 사진 경로의 «첫 수락 프레임 도착 = 0» 과 같은 뜻(elapsed_sec).
             state.first_frame_mono = now
+        elif t_ms - state.device_last_t_ms > DEVICE_GAP_MS:
+            state.device_gap_count += 1
+            state.device_gap_total_ms += t_ms - state.device_last_t_ms
         state.device_last_t_ms = t_ms
         _note_clock(state, t_ms, now)
 

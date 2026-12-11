@@ -226,6 +226,39 @@ class TimeRuleTest(_Base):
         self.assertEqual([f.timestamp_sec for f in state.current_rep_frames][-1], 0.1)
 
 
+class ResendAndGapTest(_Base):
+    """#643 — 앱이 실패한 묶음을 다시 보내도 안전한가(이미 처리된 묶음이면 통째로 OUT_OF_ORDER), 빈 구간을 세는가."""
+
+    def test_resending_a_processed_batch_changes_nothing(self) -> None:
+        """응답만 잃은 경우 — 서버는 이미 처리했고 앱은 실패로 보고 다시 보낸다. 횟수·Spring 전송이 늘면 안 된다."""
+        rec = _load("squat_normal_01.json")
+        state, last, _events, spring = self._replay_frames(rec, 3, "squat")
+        self.assertGreater(last.rep_count, 0)
+        frames = [{"t_ms": round(f["t"] * 1000), "lm": f["lm"]} for f in rec["frames"]]
+        tail = frames[-3:]
+        batches_before = len(spring.batches)
+        with mock.patch.object(pose_frames.time, "monotonic", return_value=1000 + tail[-1]["t_ms"] / 1000):
+            again = self._send(state, tail, aspect=rec["aspect"])
+        self.assertTrue(again.success)
+        self.assertEqual([s.reason for s in again.skipped], [PoseSkipReason.OUT_OF_ORDER] * 3)
+        self.assertEqual(again.events, [])
+        self.assertEqual(again.rep_count, last.rep_count)
+        self.assertEqual(len(spring.batches), batches_before)
+
+    def test_gaps_over_one_second_are_counted(self) -> None:
+        state = self._session()
+        lm = _standing_lm()
+        self._send(state, [{"t_ms": 0, "lm": lm}, {"t_ms": 67, "lm": lm}, {"t_ms": 134, "lm": lm}])
+        self.assertEqual(state.device_gap_count, 0)
+        # 묶음 하나(~0.7초)가 빠지면 1초 미만이라 안 센다 — 세는 것은 1초 넘는 구멍이다.
+        self._send(state, [{"t_ms": 800, "lm": lm}])
+        self.assertEqual(state.device_gap_count, 0)
+        self._send(state, [{"t_ms": 2300, "lm": lm}, {"t_ms": 2367, "lm": lm}])
+        self._send(state, [{"t_ms": 4000, "lm": None}])  # 사람이 안 잡힌 프레임도 시각은 이어진다
+        self.assertEqual(state.device_gap_count, 2)
+        self.assertEqual(state.device_gap_total_ms, 1500 + 1633)
+
+
 class RateLimitTest(_Base):
     """§4 — 남용 방어: 서버 도착 기준 2초 창에 60장. 판정 상수가 아니다."""
 
