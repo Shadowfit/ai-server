@@ -539,9 +539,15 @@ class SessionStateRegistry:
                 sid for sid, st in self._sessions.items()
                 if stamp - (st.last_seen_mono if st.last_seen_mono is not None else st.created_mono) > max_idle_sec
             ]
+            durations = [stamp - self._sessions[sid].created_mono for sid in idle]
             for sid in idle:
                 del self._sessions[sid]
-            return idle
+        # 세션 지속시간 (#674) — 락 밖에서 센다. 방치 정리는 마지막 유입 뒤 TTL 만큼 더 산 값이다(그래서 stopped 와 가른다).
+        from app.observability import metrics
+
+        for d in durations:
+            metrics.record_session_duration("reaped", d)
+        return idle
 
     def active_count(self) -> int:
         """살아 있는 세션 수 (#151 지표용). Lock 하에 읽는다 — 다른 접근과 같은 규약이다."""

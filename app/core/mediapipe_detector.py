@@ -8,11 +8,13 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 
 import numpy as np
 
 from app.config import settings
 from app.models.pose import Landmark
+from app.observability import metrics as _metrics
 
 
 def _ensure_ascii_mediapipe():
@@ -248,6 +250,7 @@ class DetectorPool:
         전부)가 막혔다. 지금은 "자리를 예약"만 락 안에서 하고, 생성 자체는 락 **밖**에서
         한다 — 다른 세션은 이 세션의 생성 완료를 기다릴 이유가 없다.
         """
+        full = False
         with self._guard:
             if session_id in self._detectors:
                 return True
@@ -257,16 +260,23 @@ class DetectorPool:
             elif len(self._detectors) + len(self._building) >= self._capacity:
                 # 이미 만드는 중인 세션도 자리를 하나 쓰는 셈이라 같이 센다 — 안 그러면
                 # 동시 요청이 몰릴 때 capacity 를 넘겨서 받아버린다.
-                return False
+                full = True
             else:
                 event = threading.Event()
                 self._building[session_id] = event
                 is_builder = True
 
+        if full:
+            # 지표는 락 밖에서 센다 — «락 안에서는 예약만» (#678). 응답은 호출부가 SESSION_NOT_FOUND 로 통일한다.
+            _metrics.record_detector_rejected()
+            return False
+
         if not is_builder:
             # 다른 스레드가 이미 이 session_id 를 만드는 중이다(중복 호출·재시도) — 새로
             # 만들지 않고 그 완료를 기다린다. 이 대기는 **이 session_id 하나에만** 걸린다.
+            waited_from = time.monotonic()
             event.wait()
+            _metrics.record_detector_build_wait(time.monotonic() - waited_from)
             with self._guard:
                 return session_id in self._detectors
 

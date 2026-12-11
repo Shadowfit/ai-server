@@ -157,6 +157,16 @@ from app.grpc.exercise_servicer import get_complete_callback_pool as _get_callba
 
 metrics.bind_complete_callback_pool(_get_callback_pool())
 
+# 검출기 풀 사용률 (#678) — 풀은 첫 사용 때 만들어진다. 스크레이프가 풀을 만들게 하지 않는다(그때까지는 NaN).
+from app.core import mediapipe_detector as _detector_mod
+
+metrics.bind_detector_pool(lambda: _detector_mod._pool.status() if _detector_mod._pool is not None else None)
+
+# rep 전송 큐 깊이 (#676) — 응답 뒤로 미룬 Spring 전송이 쌓이는지.
+from app.grpc.session_sender import get_session_sender as _get_session_sender
+
+metrics.bind_rep_send_queue(lambda: _get_session_sender().pending())
+
 # 프레임 경로 계측 (decisions/ai-receive-path-scaling.md §12). 기본은 꺼져 있다.
 #
 # 인증 미들웨어보다 **뒤에** add 한다 = 가장 바깥이다. 재려는 것이 «요청이 도착한 순간부터

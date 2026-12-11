@@ -30,6 +30,7 @@ from app.grpc.correlation import wrap as correlation_wrap
 from app.core.mediapipe_detector import get_pool
 from app.grpc.session_state import get_registry
 from app.models.pose import Landmark
+from app.observability import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -487,6 +488,9 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
                 message="진행 중인 세션을 찾을 수 없습니다.",
                 session_id=session_id,
             )
+
+        # 세션 지속시간 (#674) — 이 SessionState 가 만들어진 뒤로(재부착이면 재부착부터).
+        metrics.record_session_duration("stopped", time.monotonic() - state.created_mono)
 
         # 유입 속도 상한의 관측 지점 (#143 ㄱ-2). AI 쪽에는 메트릭 익스포터가 없어서(#151)
         # 지금은 세션 종료 로그가 유일한 창구다. 드롭이 0 이 아니면 «클라가 규약보다 빨리

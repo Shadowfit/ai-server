@@ -122,6 +122,86 @@ def bind_complete_callback_pool(pool) -> None:
     complete_callback_in_flight.set_function(pool.in_flight)
 
 
+# 검출기 풀 (#678). 크기가 곧 동시 활성 세션 상한이라, in_use 가 capacity 에 붙으면 새 세션이 «세션 없음» 으로 거절된다.
+# 🔴 그 거절은 응답에서 SESSION_NOT_FOUND 로 통일돼 있다(#605·#187 — 열거 방지). 원인을 응답으로 가르지 말고 여기서 센다.
+detector_pool_in_use = Gauge(
+    "shadowfit_ai_detector_pool_in_use",
+    "검출기 풀에서 배정됐거나 만드는 중인 자리 수 (#678). 풀이 아직 안 만들어졌으면 NaN",
+)
+detector_pool_capacity = Gauge(
+    "shadowfit_ai_detector_pool_capacity",
+    "검출기 풀 크기 = 동시 활성 세션 상한 (#678). 풀이 아직 안 만들어졌으면 NaN",
+)
+detector_pool_rejected_total = Counter(
+    "shadowfit_ai_detector_pool_rejected",
+    "자리가 없어 검출기 배정을 거절한 횟수 (#678). 응답은 SESSION_NOT_FOUND 로 나간다",
+)
+# 같은 session_id 를 다른 스레드가 만드는 중일 때 그 완료를 기다린 시간(#599 대기 경로). 버킷은 해상도이지 판정선이 아니다.
+detector_pool_build_wait_seconds = Histogram(
+    "shadowfit_ai_detector_pool_build_wait_seconds",
+    "중복·재시도 acquire 가 같은 세션의 검출기 생성 완료를 기다린 시간 (#678)",
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+
+
+def bind_detector_pool(status_fn) -> None:
+    """풀의 (in_use, capacity) 를 «스크레이프 시점에» 읽도록 붙인다. status_fn 이 None 을 주면 아직 풀이 없다."""
+
+    def _read(i: int):
+        def f() -> float:
+            st = status_fn()
+            return float("nan") if st is None else float(st[i])
+        return f
+
+    detector_pool_in_use.set_function(_read(0))
+    detector_pool_capacity.set_function(_read(1))
+
+
+def record_detector_rejected() -> None:
+    try:
+        detector_pool_rejected_total.inc()
+    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
+        pass
+
+
+def record_detector_build_wait(seconds: float) -> None:
+    try:
+        detector_pool_build_wait_seconds.observe(seconds)
+    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
+        pass
+
+
+# 세션 지속시간 (#674) — SessionState 생성부터 끝(정상 종료 stopped · 방치 정리 reaped)까지.
+# ⚠️ 재부착은 새 SessionState 라 그때부터 다시 센다 — 이 값은 «AI 가 그 세션을 붙들고 있던 시간» 이지 사용자 운동 시간이 아니다.
+#    사용자 운동 시간은 Spring 의 세션 행(started_at~ended_at)이 정본이다.
+# 버킷: 짧게 끝난 세션(시작만 하고 나감)과 15분 예상 운동시간·45분 타임아웃(config SESSION_IDLE_TTL_SEC 주석)이 갈리게 잡았다.
+session_duration_seconds = Histogram(
+    "shadowfit_ai_session_duration_seconds",
+    "AI 세션 상태가 살아 있던 시간 (#674). outcome=stopped(StopAnalysis)·reaped(방치 정리)",
+    ["outcome"],
+    buckets=(10, 30, 60, 180, 300, 600, 900, 1800, 2700, 3600),
+)
+
+
+def record_session_duration(outcome: str, seconds: float) -> None:
+    try:
+        session_duration_seconds.labels(outcome=outcome).observe(seconds)
+    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
+        pass
+
+
+# rep 마다의 AI → Spring 전송 큐 (#676). 응답 뒤로 미룬 전송이 세션별 줄에서 기다리는 수(도는 중 포함).
+# 계속 오르면 Spring 이 느린 것이고, 그만큼 리포트가 늦게 채워진다(종료 시 STOP_SEND_DRAIN_TIMEOUT_SEC 까지 기다린다).
+rep_send_pending = Gauge(
+    "shadowfit_ai_rep_send_pending",
+    "rep 전송 큐(SavePoseDataBatch·피드백 재전송·미인정 기록)에 남은 작업 수 (#676)",
+)
+
+
+def bind_rep_send_queue(pending_fn) -> None:
+    rep_send_pending.set_function(pending_fn)
+
+
 # 프레임 경로 구간 시간 (결함 ④ — «병목이 AI 인데 AI 구간을 못 본다»).
 #
 # `frame_path.py` 도 같은 구간을 재지만 **기본이 꺼져 있고**(요청당 락 4회 — 재려는 대상과 같은
