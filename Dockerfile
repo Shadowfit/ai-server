@@ -25,4 +25,12 @@ EXPOSE 8000 8001 8002 8585 8586 8587
 # 3개 워커를 각자 다른 포트로 띄운다 (entrypoint.sh 참고 — SO_REUSEPORT 공유 포트는 세션별 sticky routing이 안 됨, 2026-08-26 실측)
 COPY ai-server/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
+
+# root 로 돌지 않는다(2026-12-11, 보안 점검) — 앱이 뚫려도 컨테이너 안 root 권한·호스트 볼륨 전체 쓰기를 얻지 못하게.
+# UID/GID 10001 은 세 이미지(backend·ai-server·admin-web) 공통이다. 쓰기가 필요한 호스트 폴더(피드 사진·기준 영상)는
+# infra/host/deploy.sh 가 이 번호로 소유자를 맞춘다 — 번호를 바꾸면 거기도 같이 바꾼다.
+# HOME=/tmp: 라이브러리 캐시(~/.cache 등)가 쓸 곳. 집 폴더 없는 사용자라 기본값이면 쓰기에 실패한다.
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+ENV HOME=/tmp
+USER 10001:10001
 CMD ["/entrypoint.sh"]
