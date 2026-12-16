@@ -109,9 +109,15 @@ class PerRepFrame:
 
 @dataclass
 class CompletedRep:
+    """끝난 rep 요약 — StopAnalysis 의 싱크 통계(평균·최대·최소)에만 쓴다.
+
+    프레임은 들고 있지 않는다(2026-12-16). 예전엔 rep 의 프레임 전부(관절 33개 객체 + JSON 문자열)를 세션이 끝날 때까지
+    여기 쌓았는데, 읽는 곳이 없었다 — 프레임은 rep 완성 때 이미 Spring 으로 보낸다. 사진 경로(초당 ~3장)에서는 묻혔지만
+    좌표 경로(초당 15장)에서는 세션 길이에 비례해 세션당 수십 MB 로 불어 AI 컨테이너가 OOM 으로 죽었다
+    (loadtest/results/pose-frames-capacity-local-2026-12-16).
+    """
     rep_number: int
     sync_rate: float
-    frames: list[PerRepFrame]
     feedback_message: str = ""
 
 

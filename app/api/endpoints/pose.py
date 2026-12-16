@@ -659,7 +659,6 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buff
             CompletedRep(
                 rep_number=rep_event.rep_number,
                 sync_rate=rep_event.sync_rate,
-                frames=rep_frames_snapshot,
                 feedback_message=rep_event.feedback_message,
             )
         )
