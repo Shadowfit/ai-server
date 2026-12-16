@@ -445,6 +445,41 @@ class StartAndReattachSeatTest(_Base):
                                             session_nonce=_NONCE), mock.Mock())
         pool.acquire.assert_not_called()
 
+    def _start(self, session_id: int, input_source: str, pool) -> mock.Mock:
+        import exercise_pb2
+        from app.grpc import exercise_servicer
+        from app.grpc.session_state import get_registry
+        get_registry().remove(session_id)
+        self.addCleanup(get_registry().remove, session_id)
+        ctx = mock.Mock()
+        ctx.abort.side_effect = RuntimeError("abort")
+        with mock.patch.object(exercise_servicer, "get_pool", return_value=pool):
+            exercise_servicer.ExerciseServicer().StartAnalysis(
+                exercise_pb2.AnalyzeRequest(exercise_id=1, session_id=session_id, persona="BEGINNER",
+                                            session_nonce=_NONCE, input_source=input_source), ctx)
+        return ctx
+
+    def test_declared_device_start_takes_no_seat_even_when_pool_is_full(self) -> None:
+        """앱이 좌표 입력을 밝히면 풀이 꽉 차 있어도 시작한다 — 좌표 세션은 서버 검출기를 안 쓴다."""
+        pool = mock.Mock()
+        pool.status.return_value = (2, 2)
+        pool.acquire.return_value = False
+        ctx = self._start(9101, "device", pool)
+        pool.acquire.assert_not_called()
+        ctx.abort.assert_not_called()
+        from app.grpc.session_state import get_registry
+        self.assertIsNotNone(get_registry().get(9101))
+
+    def test_undeclared_start_still_takes_seat_and_is_refused_when_full(self) -> None:
+        """밝히지 않은 세션(구버전 앱·사진 방식)은 예전처럼 자리를 잡고, 없으면 거절한다."""
+        for source in ("", "server"):
+            pool = mock.Mock()
+            pool.status.return_value = (2, 2)
+            pool.acquire.return_value = False
+            with self.assertRaises(RuntimeError):
+                self._start(9102, source, pool)
+            pool.acquire.assert_called_once_with(9102)
+
     def test_runs_on_device(self) -> None:
         from app.grpc.exercise_servicer import _runs_on_device
         state = self._session()
