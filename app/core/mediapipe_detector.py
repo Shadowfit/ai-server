@@ -220,7 +220,11 @@ class _Lease:
 
 
 class DetectorPool:
-    """세션 → 검출기. 크기가 곧 동시 활성 세션 상한이다."""
+    """세션 → 검출기. 크기가 곧 동시 **사진 경로** 세션 상한이다.
+
+    좌표 입력(온디바이스) 세션은 첫 묶음에서 자리를 돌려주므로 이 상한에 안 묶인다(2026-12-16) — 그 세션들의
+    상한은 메모리가 아니라 CPU 다. 좌표 세션 전용 상한은 아직 없다(실측 전이라 숫자를 박지 않는다).
+    """
 
     def __init__(self, capacity: int):
         self._capacity = capacity
@@ -318,6 +322,28 @@ class DetectorPool:
         det.close()
         return True
 
+    def release_unused(self, session_id: int) -> bool:
+        """검출기를 쓸 일이 없어진 세션(좌표 입력, 온디바이스)의 자리를 돌려준다.
+
+        StartAnalysis 는 세션의 입력 방식을 모른다 — 방식은 첫 프레임이 정한다(on-device 설계 §5). 그래서 시작할
+        때는 모든 세션이 자리를 잡고, 첫 좌표 묶음이 오면 여기서 놓는다. 안 놓으면 좌표 세션이 «검출기 1개 = 98.7MB» 로
+        잡은 자리를 계속 차지해, 메모리를 거의 안 쓰는데도 동시 세션 상한이 사진 경로와 똑같이 메모리에 묶인다.
+
+        `release()` 와 다른 점: 그 세션의 lease 가 진행 중이면 끝나길 기다린 뒤 닫는다. 좌표로 시작한 세션에 사진이
+        동시에 들어온 경우(앱은 그러지 않는다)에도 쓰는 도중의 검출기를 닫지 않으려고.
+        """
+        with self._guard:
+            det = self._detectors.pop(session_id, None)
+            lock = self._locks.pop(session_id, None)
+        if det is None:
+            return False
+        if lock is None:
+            det.close()
+        else:
+            with lock:
+                det.close()
+        return True
+
     def status(self) -> tuple[int, int]:
         with self._guard:
             return len(self._detectors) + len(self._building), self._capacity
@@ -343,6 +369,16 @@ class DetectorPool:
 
 _pool: DetectorPool | None = None
 _pool_guard = threading.Lock()
+
+
+def release_unused_seat(session_id: int) -> bool:
+    """좌표 세션의 풀 자리를 돌려준다(`DetectorPool.release_unused`). 풀이 아직 없으면 잡은 자리도 없다 — 만들지 않고 False.
+
+    `get_pool()` 을 부르면 풀이 없는 환경(메모리 한도·설정 둘 다 없음)에서 좌표 경로까지 예외로 죽는다. 좌표 경로는
+    검출기가 필요 없으므로 그 환경에서도 돌아야 한다.
+    """
+    pool = _pool
+    return pool.release_unused(session_id) if pool is not None else False
 
 
 def get_pool() -> DetectorPool:
