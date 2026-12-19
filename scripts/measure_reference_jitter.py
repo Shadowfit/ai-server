@@ -62,8 +62,15 @@ def describe_input(video: str, runs: int) -> str:
 
 
 def extract_reps(video: str):
-    """한 판 추출 → rep 목록 (점수 내림차순)."""
-    result = analyze_video(video, "squat")
+    """한 판 추출 → rep 목록 (점수 내림차순).
+
+    🔴 기준 영상 모드(`reference=True`)로 읽는다 (2026-12-16). 실제 정답지 추출 경로
+    (`exercise_servicer` 의 기준 영상 추출, 2026-10-21~)가 이 모드다 — 화면 영역(ROI) 없이 사람
+    판별을 완화하고, 런지처럼 보이는 반복도 버리지 않는다. 이 rig 은 그 전 기본 모드(사용자 영상
+    모드)로 읽고 있어서, 2026-12-16 다운로드 영상 16개 중 15개가 «rep 0개» 로 멈췄다 — 같은 영상이
+    앱 실시간 경로에서는 5회를 셌다. 재는 것이 «정답지» 의 흔들림이므로 정답지를 만드는 모드로 읽어야 한다.
+    """
+    result = analyze_video(video, "squat", reference=True)
     frames = result.frames if hasattr(result, "frames") else result.get("frames")
     reps = _segment_reps(frames)
     return sorted(reps, key=lambda r: r.score, reverse=True)
