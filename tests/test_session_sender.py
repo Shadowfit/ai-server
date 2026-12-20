@@ -97,7 +97,7 @@ def test_시간_안에_못_비우면_거짓() -> None:
 
 def test_rep_완성_응답은_Spring_이_느려도_기다리지_않는다() -> None:
     """pose.finish_rep — 묶음 전송이 오래 걸려도 함수는 바로 돌아온다(그 뒤에 응답이 나간다)."""
-    from app.api.endpoints import pose as pose_endpoint
+    from app.api.endpoints import frame_common as pose_endpoint
     from app.grpc import session_sender
     from app.grpc.session_state import SessionState
 
@@ -144,7 +144,7 @@ def test_완료_보고는_남은_rep_전송이_끝난_뒤에_나간다() -> None
     threading.Timer(0.2, gate.set).start()
     with mock.patch.object(exercise_servicer.spring_client, "report_complete_analysis",
                            lambda **_kw: order.append("complete")), \
-            mock.patch("app.api.endpoints.pose.flush_pending_feedback", lambda _s: order.append("flush")):
+            mock.patch("app.api.endpoints.frame_common.flush_pending_feedback", lambda _s: order.append("flush")):
         exercise_servicer._send_complete_analysis(state)
     assert order == ["batch", "flush", "complete"]
 
@@ -163,7 +163,7 @@ def test_완료_보고는_상한을_넘기면_기다리지_않고_나간다(monk
     state = SessionState(session_id=13, exercise_id=1, exercise_type="squat")
     with mock.patch.object(exercise_servicer.spring_client, "report_complete_analysis",
                            lambda **_kw: sent.append("complete")), \
-            mock.patch("app.api.endpoints.pose.flush_pending_feedback", lambda _s: None):
+            mock.patch("app.api.endpoints.frame_common.flush_pending_feedback", lambda _s: None):
         exercise_servicer._send_complete_analysis(state)
     assert sent == ["complete"]
     gate.set()

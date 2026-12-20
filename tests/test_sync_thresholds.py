@@ -18,7 +18,7 @@ from unittest.mock import Mock
 import pytest
 
 import exercise_pb2
-from app.api.endpoints.pose import _landmarks_to_json
+from app.api.endpoints.frame_common import _landmarks_to_json
 from app.core import squat_analyzer
 from app.core.squat_analyzer import StreamingSquatAnalyzer
 from app.grpc import exercise_servicer
@@ -33,10 +33,7 @@ _REFERENCE = [
 
 
 @pytest.fixture
-def servicer(monkeypatch):
-    monkeypatch.setattr(
-        exercise_servicer, "get_pool", lambda: Mock(acquire=lambda _: True, status=lambda: (0, 4))
-    )
+def servicer():
     created: list[int] = []
     yield exercise_servicer.ExerciseServicer(), created
     for sid in created:

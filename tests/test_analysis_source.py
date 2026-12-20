@@ -58,7 +58,7 @@ def test_완료_통보가_세션의_입력_방식을_넘긴다(source, model):
     state = SessionState(session_id=1, exercise_id=1)
     state.input_source, state.pose_model = source, model
     with mock.patch.object(servicer_mod, "spring_client") as client, \
-            mock.patch("app.api.endpoints.pose.flush_pending_feedback"):
+            mock.patch("app.api.endpoints.frame_common.flush_pending_feedback"):
         contextvars.copy_context().run(servicer_mod._send_complete_analysis, state)
     kwargs = client.report_complete_analysis.call_args.kwargs
     assert kwargs["analysis_source"] == source

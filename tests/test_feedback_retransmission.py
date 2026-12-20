@@ -9,7 +9,7 @@ pose.py 의 rep 완성 배선을 다시 타지 않고, `SessionState.pending_fee
 import unittest
 from unittest import mock
 
-from app.api.endpoints.pose import flush_pending_feedback
+from app.api.endpoints.frame_common import flush_pending_feedback
 from app.grpc import spring_client
 from app.grpc.session_state import SessionState
 

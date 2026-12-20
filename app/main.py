@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 서버 시작 시 MediaPipe 모델 미리 로드
+    # 서버 시작 시 MediaPipe 모델 미리 로드 — 정답지(기준 영상) 추출용이다. 실시간 프레임의 관절은 앱이 찾는다.
     get_detector()
 
     # gRPC 서버를 백그라운드 스레드로 함께 실행
@@ -50,10 +50,6 @@ async def lifespan(app: FastAPI):
             name="frame-path-pool-sampler",
         )
         logger.warning("🔬 스레드풀·루프 샘플러 ON — 20ms 주기")
-
-    if settings.POSE_NULL_HANDLER:
-        # 🔴 서비스가 아무 일도 안 한다. 조용히 켜져 있으면 「빨라졌다」로 읽힌다.
-        logger.warning("🔬 널 핸들러 팔 ON — POST /pose 가 즉시 반환한다 (측정 전용)")
 
     # GIL 지연 프로브(축 5). 🔴 **평범한 스레드**여야 한다 — 루프 태스크로 띄우면 루프
     # 지체와 같은 것을 재게 되어 둘의 차가 사라진다. 그 차가 이 프로브의 전부다.
@@ -85,7 +81,7 @@ async def lifespan(app: FastAPI):
             daemon=True,
         ).start()
     else:
-        logger.warning("방치 세션 정리 OFF (SESSION_IDLE_TTL_SEC=0) — StopAnalysis 가 안 오면 상태·검출기가 재기동까지 남는다")
+        logger.warning("방치 세션 정리 OFF (SESSION_IDLE_TTL_SEC=0) — StopAnalysis 가 안 오면 상태가 재기동까지 남는다")
 
     yield
 
@@ -99,19 +95,13 @@ async def lifespan(app: FastAPI):
     # 종료 시 gRPC 서버 graceful stop
     stop_grpc_server()
 
-    # 검출기 풀 정리 (#164). 프로세스가 죽으면 OS 가 회수하므로 누수는 아니지만, **몇 개가
-    # 남아 있었는지가 로그에 남는다** — 무중단 배포가 없는 지금 그 숫자가 곧 「배포 때 몇 명이
-    # 끊겼나」 다. 세션 상태 자체는 여전히 메모리에만 있어 복구되지 않는다(outbox §3-2).
-    from app.core.mediapipe_detector import get_pool
-
-    try:
-        left = get_pool().shutdown()
-        if left:
-            logger.warning("종료 시 활성 세션 %d 개가 끊겼다 — 검출기 정리 완료", left)
-        else:
-            logger.info("종료 — 활성 세션 없음")
-    except Exception as e:                          # 풀이 아직 안 만들어졌을 수 있다
-        logger.info("검출기 풀 정리 생략: %s", e)
+    # 몇 세션이 남아 있었는지 남긴다 — 무중단 배포가 없는 지금 그 숫자가 곧 「배포 때 몇 명이 끊겼나」 다.
+    # 세션 상태는 메모리에만 있어 복구되지 않는다(outbox §3-2). (예전에는 검출기 풀 shutdown 이 이 숫자를 냈다 — 2026-12-20 풀 삭제.)
+    left = _get_registry().active_count()
+    if left:
+        logger.warning("종료 시 활성 세션 %d 개가 끊겼다", left)
+    else:
+        logger.info("종료 — 활성 세션 없음")
 
 
 # DEBUG=false 는 두 compose 파일(dev·prod) 모두의 기본값이다 — 즉 컨테이너로 뜨는 이상
@@ -157,11 +147,6 @@ from app.grpc.exercise_servicer import get_complete_callback_pool as _get_callba
 
 metrics.bind_complete_callback_pool(_get_callback_pool())
 
-# 검출기 풀 사용률 (#678) — 풀은 첫 사용 때 만들어진다. 스크레이프가 풀을 만들게 하지 않는다(그때까지는 NaN).
-from app.core import mediapipe_detector as _detector_mod
-
-metrics.bind_detector_pool(lambda: _detector_mod._pool.status() if _detector_mod._pool is not None else None)
-
 # rep 전송 큐 깊이 (#676) — 응답 뒤로 미룬 Spring 전송이 쌓이는지.
 from app.grpc.session_sender import get_session_sender as _get_session_sender
 
@@ -176,7 +161,9 @@ if settings.FRAME_PATH_METRICS:
     app.add_middleware(
         frame_path.FramePathMiddleware,
         recorder=_recorder,
-        path=f"{api_router.prefix}/pose",
+        # Claude 선택(사용자 미확정): 사진 경로(`/pose`)를 걷어내 대상을 좌표 경로로 옮겼다. 좌표 핸들러에는 구간 표지
+        # (mark_decoded·mark_inferred 등)가 없어 도착·반환 구간만 잡힌다 — 이 계측은 기본 꺼짐이라 그대로 둔다.
+        path=f"{api_router.prefix}/pose/frames",
     )
     logger.warning(
         "🔬 프레임 경로 계측 ON — 표본 %d. 이 계측 자체가 GIL 을 잡는다. "
@@ -188,14 +175,6 @@ if settings.FRAME_PATH_METRICS:
 # 먼저 실행돼야 한다. 프론트 → AI 직결(H2)이라 Spring 이 물려줄 id 가 없어 여기서 새로
 # 발급한다 (gRPC 쪽은 CorrelationServerInterceptor 가 같은 역할).
 app.add_middleware(CorrelationHttpMiddleware)
-
-# 응답 생성 방식이 현행이 아니면 **조건에 남긴다**. 조용히 바뀌면 판이 무엇을 잰 건지 모른다.
-if settings.RESPONSE_MODE != "model":
-    logger.warning(
-        "🔬 RESPONSE_MODE=%s — **응답 계약이 현행과 다르다.** 측정용 팔이고, "
-        "이 판의 조건에 반드시 적을 것 (ai-process-ceiling-cause.md §11)",
-        settings.RESPONSE_MODE,
-    )
 
 # GIL 스위치 간격을 바꾼다(후보 1순위 §10-1 을 흔드는 손잡이). 0 이면 안 건드린다.
 if settings.GIL_SWITCH_INTERVAL > 0:
@@ -210,13 +189,13 @@ app.include_router(api_router)
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """미처리 예외(버그) 전용 — 도메인 스킵 사유(`PoseResponse.skip_reason`)와 다른 부류다.
+    """미처리 예외(버그) 전용 — 도메인 스킵 사유(프레임 응답의 `skip_reason`)와 다른 부류다.
 
     이게 없으면 FastAPI 기본 500 핸들러로 떨어져 이 저장소의 correlation id 로깅 규약
     (`install_log_record_factory`, `%(cid)s`) 밖으로 샌다 — 정상·의도된 스킵 경로는 전부
     이 규약을 지키는데 «진짜 버그» 경로만 추적이 안 되는 셈이었다.
 
-    `PoseResponse` 로 감싸지 않는다 — `skip_reason` enum(#267)은 «요청·세션이 이상하다»는
+    프레임 응답 모양으로 감싸지 않는다 — `skip_reason` enum(#267)은 «요청·세션이 이상하다»는
     정상 분류이지 «서버가 죽었다»가 아니다. 같은 모양에 욱여넣으면 그 구분이 무너진다.
     """
     logger.exception("미처리 예외 - %s %s", request.method, request.url.path)
@@ -253,7 +232,7 @@ async def health_check():
     *"로컬·테스트가 토큰 없이 도는 경로가 있다"* 고 적어둔 대로, 그 경로를 깨지 않는다.
     없애는 것은 «거짓 healthy» 뿐이다.
 
-    ⚠️ 이 검사는 여전히 **얕다** — 검출기 풀은 안 건드린다(#214, `loadtest/aws/bootstrap.sh`).
+    ⚠️ 이 검사는 여전히 **얕다** — gRPC 스레드만 본다(#214, `loadtest/aws/bootstrap.sh`).
     """
     serving, error = grpc_status()
     body = {

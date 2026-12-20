@@ -36,37 +36,14 @@ logger = logging.getLogger(__name__)
 # 예전에는 «60장» 이었다. 그 값의 유효 근거는 «3.33fps(유입 상한) × 18초» 였고, 장수로 건 탓에
 # 입력이 빨라지면 하한 쪽이 먼저 조였다 — 온디바이스 좌표(초당 ~15장, ADR-0014)면 60장은 **4초** 다
 # (docs/decisions/on-device-landmarks-input-design.md §4). 그래서 그 18초를 그대로 시간으로 옮긴다.
-# 지금 사진 경로(유입 ≤3.33fps)에서는 동작이 같다 — 새 약속을 만들지 않는다.
 #
 # REP_BUFFER_MAX_FRAMES 는 메모리 안전판이다 — 시각이 비정상(모두 같은 값 등)이라 시간 상한이
 # 안 걸릴 때 무한히 쌓이는 것만 막는다. 30fps × 18초.
 REP_BUFFER_WINDOW_SEC = 18.0
 REP_BUFFER_MAX_FRAMES = 540
 
-# 실시간 프레임 «수락» 상한 (이슈 #143 · ㄱ-2 안).
-#
-# 왜 필요했나: 이 상한을 넣을 때(#143) rep 판정 상수 3개(MIN_REP_FRAMES 4 · MAX_BOTTOM_FRAMES 15 · MAX_REP_FRAMES 60)가
-# 전부 «프레임 개수» 로 시간을 인코딩했고, 개수를 초로 되돌리는 fps 가 코드로 고정돼 있지
-# 않았다.
-# 📌 2026-12-10 현재: 앞의 둘은 **이미 없다** — squat_counter·lunge_analyzer 가 `*_sec` 임계값과 dt 기반
-#    평활로 바뀌었다. 마지막(rep 버퍼)도 시간 상한(REP_BUFFER_WINDOW_SEC)으로 옮겼다. 그래도 이 상한은
-#    사진 경로에 남겨 둔다 — 평활 상수 등이 빠른 입력에서 맞는지는 아직 안 쟀다(온디바이스 설계 §10 0단계).
-#    아래 본문은 상한을 넣던 때의 기록이다. 클라가 빨라지면 세 상수의 실효 시간이 전부 짧아지고, 오판 방향이 안전하지 않다 —
-# #143 측정: 10fps 에서 바닥 체류 0.5초짜리 «정상» 스쿼트가 rep 0 으로 사라진다
-# (3fps 에서는 체류 4.3초까지 버틴다).
-#
-# 값의 근거: 상수 4/15/60 이 검증된 유일한 지점이 현재 클라의 3fps 다
-# (frontend exercise.tsx 의 intervalMs=330). 새 약속을 만들지 않으려고 그 지점을 상한으로 쓴다.
-#
-# 왜 330 이 아니라 300 인가: 330 으로 두면 클라 간격과 «같아져» 경계값이 된다. 스케줄러·네트워크
-# 지터로 개별 도착 간격이 330 을 밑돌 때마다 규약을 지키는 클라의 프레임이 버려진다. 한 칸 아래인
-# 300ms(3.33fps)에서 bottom 예산은 15/3.33 = 4.5초로 3fps(5.0초) 대비 0.5초만 줄고, 측정된
-# «bottom 구간 ≈ 체류 + 1.1초» 기준으로 체류 3.4초까지 허용한다 — 주석이 근거로 든 실제 체류
-# ~1초의 3배다.
-#
-# ⚠️ 이 상한은 «지금 도는 값을 보존» 하는 것이지 3fps 가 옳다는 근거가 아니다. 세 상수의 값
-#    자체는 여전히 미검증이고(#143 §5-3), fps 를 올리려면 그 재검증이 선행한다.
-MIN_FRAME_INTERVAL_SEC = 0.300
+# 사진 경로(`POST /pose`)에 걸던 도착 간격 상한(MIN_FRAME_INTERVAL_SEC 0.3초 · accept_frame, #143 ㄱ-2)은 그 경로와 함께
+# 2026-12-20 걷어냈다. 좌표 경로는 촬영 시각으로 판정하고 남용은 초당 수락 장수 상한으로 막는다(pose_frames.py).
 
 
 @dataclass
@@ -88,7 +65,7 @@ class PerRepFrame:
     # 뽑혀 이상한 뼈대가 리포트에 그려진다. 대가로 최소점이 1~2프레임 밀리지만 다운샘플(R≈5)에 묻힌다.
     smoothed_knee_angle: float = 0.0
 
-    # BACK_BENT 재판정(pose.py)이 joint_coordinates를 다시 파싱하지 않도록 원본 객체도 들고 있는다.
+    # BACK_BENT 재판정(frame_common.finish_rep)이 joint_coordinates를 다시 파싱하지 않도록 원본 객체도 들고 있는다.
     landmarks: list[Landmark] = field(default_factory=list)
 
     # 어깨 중점-엉덩이 중점 벡터가 수직에서 벗어난 각도(도). 0=완전 직립, 값이 클수록 전방/후방
@@ -186,7 +163,7 @@ class SessionState:
     # 시작하고, 횟수·세트·CompleteAnalysis 합계에는 절대 안 들어간다. 응답의 rejected_count 와 미인정 번호가 이 값이다.
     rejected_count: int = 0
     # 이번 프레임에서 난 미인정 시도의 요약(squat_analyzer.RejectedAttemptEvent) — process_frame 이 채우고
-    # pose.py 가 같은 락 안에서 꺼내(None 으로 되돌려) 락 밖에서 Spring 에 보낸다.
+    # 프레임 경로(pose_frames.py)가 같은 락 안에서 꺼내(None 으로 되돌려) 락 밖에서 Spring 에 보낸다.
     pending_rejected_attempt: RejectedAttemptEvent | None = None
     lunge_state: LungeState | None = None
     squat_counter: SquatCounter | None = None
@@ -209,26 +186,19 @@ class SessionState:
     #
     # SessionStateRegistry._lock 은 dict 접근(get/create/remove)만 보호한다 — get() 이
     # 돌려준 SessionState 의 필드 변경은 어떤 락도 안 걸려 있었다. 같은 세션의 요청 둘이
-    # 동시에 들어오면(재시도·네트워크 재정렬·같은 session_id 로 붙는 여러 기기) accept_frame
-    # 의 데드라인 read-modify-write 뿐 아니라 rep 상태머신(analyzer.process_frame)·
+    # 동시에 들어오면(재시도·네트워크 재정렬·같은 session_id 로 붙는 여러 기기) 수락 카운터
+    # 뿐 아니라 rep 상태머신(analyzer.process_frame)·
     # current_rep_frames 버퍼도 함께 경합한다 — 후자가 더 크다(#78·#79·#80·#85 와 같은 축).
-    # 세션당 하나이므로 다른 세션과는 안 걸린다. 호출부(pose.py)가 accept_frame 판정부터
+    # 세션당 하나이므로 다른 세션과는 안 걸린다. 호출부(pose_frames.py)가 묶음 판정부터
     # rep 버퍼 조작까지 **이 락 하나로** 감싼다 — gRPC 콜백(Spring 전송)은 락 밖에서 돈다,
     # 네트워크 호출을 락 안에 두면 그 세션의 다음 프레임이 그동안 전부 막힌다.
     state_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    # --- 유입 속도 상한 (#143 ㄱ-2) ---
-    #
-    # 다음 프레임을 받을 수 있는 가장 이른 시각 (time.monotonic 기준). None 이면 아직 한 장도
-    # 안 받았다는 뜻이다. 벽시계가 아니라 monotonic 인 것은 의도적이다 — 이 판정의 신뢰 경계를
-    # 서버 안에서 닫는 것이 ㄱ-2 를 고른 이유이고, 벽시계는 NTP 보정으로 뒤로 갈 수 있다.
-    next_frame_deadline: float | None = None
-
     # --- 방치 판정 (session_reaper) ---
     #
-    # 마지막으로 이 세션을 «클라이언트가 건드린» 시각(time.monotonic). `registry.get()`(= /pose 프레임 경로의 조회)과
+    # 마지막으로 이 세션을 «클라이언트가 건드린» 시각(time.monotonic). `registry.get()`(= /pose/frames 프레임 경로의 조회)과
     # 재부착이 갱신한다. None 이면 한 번도 안 건드렸다 — 그때는 생성 시각(`created_mono`)부터 센다. 단조시계인 것은
-    # 벽시계가 NTP 보정으로 뒤로 가도 «방치 시간» 이 음수가 되지 않게 하려는 것이다(next_frame_deadline 과 같은 이유).
+    # 벽시계가 NTP 보정으로 뒤로 가도 «방치 시간» 이 음수가 되지 않게 하려는 것이다.
     created_mono: float = field(default_factory=time.monotonic)
     last_seen_mono: float | None = None
 
@@ -239,14 +209,14 @@ class SessionState:
     dropped_frame_count: int = 0
 
     # 상한을 통과하고도 **판정에 못 들어간** 프레임 (#267). 위 둘로는 안 잡히는 구멍이다 —
-    # 가시성 부족은 accept_frame 을 통과하므로 `accepted_frame_count` 에 들어가는데, 정작
+    # 가시성 부족은 수락 단계를 통과하므로 `accepted_frame_count` 에 들어가는데, 정작
     # 상태기계에는 안 들어간다. 즉 「수락 30 · 드롭 0」이면서 판정은 0 일 수 있고, #196 통주행이
     # 정확히 그 모양을 「되고 있다」로 읽었다. 이 값이 accepted 와 같으면 그 세션은 **한 프레임도
     # 판정되지 않았다**는 뜻이다.
     visibility_skip_count: int = 0
 
     # 대상이 바뀐 것으로 보여 버린 프레임 (2026-12-10, 온디바이스 설계 §11). 가시성 스킵처럼
-    # accept_frame 을 통과한 뒤 떨어지므로 judged_frame_count 에서 같이 뺀다.
+    # 수락 단계를 통과한 뒤 떨어지므로 judged_frame_count 에서 같이 뺀다.
     target_change_count: int = 0
     target_continuity: LiveTargetContinuity = field(default_factory=LiveTargetContinuity)
 
@@ -298,7 +268,7 @@ class SessionState:
     def judged_frame_count(self) -> int:
         """상태기계까지 실제로 들어간 프레임 수.
 
-        가시성 스킵은 `accept_frame` 을 **통과한 뒤** 떨어지므로 `accepted_frame_count` 에
+        가시성 스킵은 수락 단계를 **통과한 뒤** 떨어지므로 `accepted_frame_count` 에
         들어가 있다. 그래서 «수락» 만 보면 판정된 것으로 오해한다 — 그 차이가 이 값이다.
         """
         return self.accepted_frame_count - self.visibility_skip_count - self.target_change_count
@@ -308,7 +278,7 @@ class SessionState:
         """세션 종료 때 프레임 유입을 경고해야 하는가.
 
         🔴 **판정 0 이면 카운터가 전부 0 이어도 경고한다.** 사람을 아예 못 찾은 세션은
-        `pose.py` 의 NO_POSE 갈래가 `accept_frame` 앞에서 반환해 세 카운터가 모두 0 이 되는데,
+        (예전 사진 경로의 NO_POSE 갈래처럼) 수락 앞에서 반환해 세 카운터가 모두 0 이 되는데,
         그때가 바로 리포트가 전 필드 0 으로 끝나는 경우다(#196). 「가시성 스킵이 있을 때만」
         으로 걸면 제일 나쁜 경우를 정확히 놓친다.
         """
@@ -356,46 +326,6 @@ def elapsed_sec(state: SessionState, now: float) -> float:
     if state.first_frame_mono is None:
         state.first_frame_mono = now
     return round(state.elapsed_offset_sec + (now - state.first_frame_mono), 3)
-
-
-def accept_frame(state: SessionState, now: float) -> bool:
-    """유입 속도 상한을 넘지 않는 프레임만 True (#143 ㄱ-2).
-
-    🔴 **호출부가 `state.state_lock` 을 쥔 채로 불러야 한다(#162).** 이 함수 자체는 락을
-    안 잡는다 — 호출부(pose.py)가 이 함수부터 rep 버퍼 조작까지 한 락으로 묶으므로, 여기서
-    또 잡으면 이중 획득(reentrant 아닌 `threading.Lock` 이라 데드락)이 된다. 락 없이 단독
-    호출하면 데드라인 read-modify-write 가 다시 무방비 상태로 돌아간다 — 단위 테스트가
-    락 없이 이 함수를 직접 부르는 것은 안전하다(단일 스레드이므로).
-
-    Args:
-        state: 대상 세션. 수락/드롭 카운터와 데드라인이 여기서 갱신된다.
-        now: `time.monotonic()` 값. 테스트가 시간을 주입할 수 있게 인자로 받는다.
-
-    데드라인을 **«직전 데드라인 + 간격»** 으로 밀고 «수락 시각 + 간격» 으로 밀지 않는 이유:
-    후자는 지터를 누적한다. 늦게 도착한 프레임이 기준을 그만큼 뒤로 밀고, 다음 프레임은 그
-    밀린 기준과 비교되므로, **평균적으로 규약을 지키는 클라도 프레임의 1/3 가량을 잃는다.**
-    전자는 장기 평균만 제한하므로 지터가 그대로 통과한다.
-
-    대신 «밀린 크레딧» 을 버리는 처리가 따라온다 — 클라가 상한보다 느리게 보내는 동안 데드라인이
-    현재 시각보다 뒤처지면 그 차이가 곧 크레딧이 되고, 그대로 두면 클라가 쉬었다 재개하는 순간
-    쌓인 만큼이 한꺼번에 통과한다. 그게 정확히 이 상한이 막으려던 상황이다.
-    """
-    deadline = state.next_frame_deadline
-
-    if deadline is not None and now < deadline:
-        state.dropped_frame_count += 1
-        return False
-
-    if deadline is None:
-        next_deadline = now + MIN_FRAME_INTERVAL_SEC
-    else:
-        next_deadline = deadline + MIN_FRAME_INTERVAL_SEC
-        if next_deadline < now:
-            next_deadline = now + MIN_FRAME_INTERVAL_SEC
-
-    state.next_frame_deadline = next_deadline
-    state.accepted_frame_count += 1
-    return True
 
 
 # 종료한 세션 id 를 얼마나 기억할 것인가 (#191).
@@ -565,7 +495,7 @@ class SessionStateRegistry:
 
         Args:
             now: `time.monotonic()` 값. 테스트가 시간을 주입할 수 있게 인자로 받는다
-                 (`accept_frame` 과 같은 방식).
+                 (`reap_idle` 과 같은 방식).
         """
         stamp = time.monotonic() if now is None else now
         with self._lock:

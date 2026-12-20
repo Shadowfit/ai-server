@@ -11,17 +11,6 @@ class Settings(BaseSettings):
     POSE_MIN_DETECTION_CONFIDENCE: float = 0.5
     POSE_MIN_TRACKING_CONFIDENCE: float = 0.5
 
-    # 검출기 풀 크기 = **동시 활성 세션 상한** (#164).
-    #
-    # 0 이면 컨테이너 메모리 한도에서 «유도» 한다 — 검출기 1개 = 98.7MB(M2 실측)이므로
-    #   상한 = (cgroup 한도 − 기본 RSS 100.5MB) ÷ 98.7MB
-    # 이 방식이면 환경(로컬/EC2)이 달라져도 값을 안 고쳐도 되고, 코드에 근거 없는 숫자가
-    # 안 들어간다. 설정값을 주면 그 값을 쓰되 메모리 상한을 넘으면 낮춘다.
-    #
-    # ⚠️ 기본값을 «임의의 숫자» 로 두지 않은 것은 의도다([[feedback_no_arbitrary_threshold_values]]).
-    #    한도도 없고 설정도 없으면 **기동을 거부한다.**
-    POSE_DETECTOR_POOL_SIZE: int = 0
-
     # gRPC 서버 스레드풀 크기 (#593 — 근거 없는 매직넘버였다, 실측으로 좁히는 중).
     # 기본 10은 여전히 «측정된 적정값»이 아니라 배포 중인 값 그대로다 — 바뀌면 여기 주석도
     # 갱신할 것. loadtest/measure_grpc_threadpool_sizing_reattach.py --max-workers 로
@@ -88,14 +77,6 @@ class Settings(BaseSettings):
     COMPLETE_RETRY_WINDOW_SEC: int = Field(default=600, ge=0)
     # 느린 재시도 간격. Spring 기동(12~18초 실측)을 한 번은 넘기는 길이로 잡았다 — 이 값 자체에는 그보다 정밀한 근거가 없다.
     COMPLETE_RETRY_INTERVAL_SEC: int = Field(default=30, ge=1)
-
-    # 프로세스 워커 수 (2026-08-26, GIL 병목 회피로 프로세스 분리 도입).
-    #
-    # 🔴 memory_ceiling() 이 컨테이너 메모리 한도를 «내가 유일한 프로세스» 라고 가정하고
-    #    계산하던 문제(실측: 워커 3개 x POSE_DETECTOR_POOL_SIZE=160 = 약 47.4GB 시도,
-    #    한도 20GB의 2.4배 오버부킹)를 막으려고 추가한다. entrypoint.sh 가 띄우는
-    #    워커 수와 반드시 같은 값을 줘야 한다 — 어긋나면 이 계산 자체가 무의미해진다.
-    AI_WORKER_COUNT: int = 1
 
     # DTW 설정
     DTW_WINDOW_SIZE: int = 10  # 비대칭 DTW 에서 사용자 한 점(시간축으로 편 ~12점/초) 사이에 기준이 건너뛸 수 있는 최대 프레임 수
@@ -168,21 +149,6 @@ class Settings(BaseSettings):
     # ⚠️ 값 자체에 «좋은 값» 은 없다. 팔을 만드는 손잡이지 튜닝 파라미터가 아니다.
     GIL_SWITCH_INTERVAL: float = 0.0
 
-    # 응답 생성 방식(팔 손잡이). `ai-process-ceiling-cause.md` §11 이 쓰는 팔이다.
-    #
-    #   model  (기본, 현행)  response_model=PoseResponse  → Pydantic 검증 + 인코딩이 **루프**에서
-    #   dict                 response_model 없음, dict 반환 → 검증이 빠지고 인코딩만 루프에서
-    #   json                 JSONResponse 직접 반환        → 검증·인코딩이 **스레드**로 옮겨간다
-    #
-    # 🔴 **«비용을 없애는» 손잡이가 아니라 «어디서 쓰는지 옮기는» 손잡이다.** dict·json 은
-    #    `model_dump()` 를 핸들러 안에서 부르므로 그 몫이 `post_app` 으로 **옮겨간다** —
-    #    `post_loop` 가 줄고 `post_app` 이 그만큼 느는지가 이 판의 **검산**이다.
-    #
-    # 🔴 **dict·json 은 응답 계약을 바꾼다.** 측정용이지 채택안이 아니다 —
-    #    운영에서 바꾸려면 프론트가 읽는 필드가 같은지부터 따로 확인해야 한다.
-    # ⚠️ 모르는 값이면 기동을 막는다. 오타로 조용히 현행이 되면 팔이 사라진다.
-    RESPONSE_MODE: str = "model"
-
     # GIL 지연 프로브 주기(초). 0 이면 **안 띄운다**. `per-process-ceiling-cause.md` 축 5.
     #
     # 일 없는 스레드가 이 주기로 자고 깨며 **늦게 깬 만큼**을 담는다. 깰 때 GIL 을 다시
@@ -195,41 +161,7 @@ class Settings(BaseSettings):
     # 🔴 `FRAME_PATH_METRICS` 가 꺼져 있으면 담을 자리(recorder)가 없어 **안 뜬다.**
     GIL_PROBE_INTERVAL: float = 0.0
 
-    # 널 핸들러 팔. 켜면 `POST /pose` 가 **본문만 받고 즉시** 응답한다
-    # (디코딩·추론·분석·콜백 전부 없음). `per-process-ceiling-cause.md` 축 3.
-    #
-    # 🔑 재는 것은 «파이썬 계산을 다 뺀 뒤에도 프로세스당 천장이 남는가» 다. 남으면 천장은
-    #    계산량이 아니라 **구조**(수신 경로·루프·GIL)이고, 사라지면 계산량이다.
-    # 🔴 **응답이 가짜다.** 측정 전용이고 운영에서 켜면 서비스가 아무 일도 안 한다.
-    POSE_NULL_HANDLER: bool = False
-
-    # 세션 없는(`session_id` 미지정) `POST /pose` 를 받을지 (보안 점검 2026-12-02).
-    #
-    # 세션 없이 오면 소유권(nonce)을 대조할 상대가 없다 — (그때는) 앱 번들에서 꺼낸 공개 토큰 하나로
-    # 디코딩·MediaPipe 추론을 끝까지 시킬 수 있어, AI 서버를 공짜 자세 인식기로 쓰거나 과부하를
-    # 걸 수 있었다. 앱(exercise.tsx)은 항상 세션을 싣고 보낸다 — 이 경로를 쓰는 것은 측정 rig
-    # (`loadtest/measure_pose_frame_base64_cost.py`) 뿐이다. 그 rig 를 돌릴 때만 켠다.
-    POSE_ALLOW_STATELESS: bool = False
-
     model_config = {"env_file": ".env", "extra": "ignore"}
 
 
 settings = Settings()
-
-
-def _assert_response_mode() -> None:
-    """모르는 `RESPONSE_MODE` 로는 안 뜬다.
-
-    🔴 오타가 조용히 «model»(현행)이 되면 **팔이 사라진 채로 판이 돈다** — 그 판은 세 팔이
-    같은 것을 재고, 표는 정상으로 보인다. 그런 실패는 사후에 안 보이므로 여기서 막는다.
-    """
-    allowed = ("model", "dict", "json")
-    if settings.RESPONSE_MODE not in allowed:
-        raise RuntimeError(
-            f"RESPONSE_MODE 가 {settings.RESPONSE_MODE!r} 다 — {allowed} 중 하나여야 한다"
-        )
-
-
-_assert_response_mode()
-
-

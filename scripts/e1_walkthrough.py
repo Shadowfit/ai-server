@@ -4,7 +4,7 @@
 ---------------------------------------------------------------------------
 #196 의 통주행은 손으로 돌린 것이고, 이슈 스스로 «E1 이 이걸로 통과한다 를 회귀로 고정할
 자리가 필요하다» 고 적었다. 그 자리가 여기다. 프론트(RN)가 하는 호출을 그대로 흉내 낸다 —
-앱→Spring(HTTP)과 앱→AI(POST /api/v1/pose, 분기 H2 직결) 두 갈래이고, AI→Spring gRPC 콜백은
+앱→Spring(HTTP)과 앱→AI(POST /api/v1/pose/frames, 분기 H2 직결) 두 갈래이고, AI→Spring gRPC 콜백은
 건드리지 않는다(저절로 일어나야 하는 구간이라 그것이 관측 대상이다).
 
 무엇을 판정하는가
@@ -21,9 +21,9 @@ rep → 콜백 → pose_data 적재 → 리포트 선계산이 한 번도 안 �
   `success=false` + `skip_reason`** 이다. 그래서 아래 집계는 사람이 읽는 `message` 문자열이
   아니라 **`skip_reason` enum** 으로 센다 — 문자열 계약은 다음 사람이 또 걸린다.
 
-입력 — 둘 중 하나
+입력 — 녹화 좌표
 ---------------------------------------------------------------------------
-**① 녹화 좌표 (`--landmarks`, 기본으로 쓸 것 — #266).** 저장소에 있는 것만으로 돈다.
+**녹화 좌표 (`--landmarks`, #266).** 저장소에 있는 것만으로 돈다.
 `frontend/lib/motion/fixtures/*.json` 은 실촬영 영상에서 뽑은 33관절 좌표다(스쿼트 4·런지 3, ~2.7fps).
 앱의 온디바이스 경로와 **똑같이** `POST /pose/frames` 로, 앱의 묶음 규칙(5장·330ms)과 **실제 촬영 간격**대로 보낸다.
 서버 코드에 시험용 갈래는 없다 — 운영 경로 그대로다.
@@ -33,15 +33,9 @@ rep → 콜백 → pose_data 적재 → 리포트 선계산이 한 번도 안 �
       --landmarks ../frontend/lib/motion/fixtures/squat_normal_01.json
   # 런지: --landmarks ../frontend/lib/motion/fixtures/lunge_normal_01.json --exercise-id 2
 
-  ⚠️ 이 모드가 **못 보는 것**: 검출 품질(카메라 → 관절 좌표). 좌표는 이미 뽑혀 있다. 그 구간은 폰(온디바이스)
-     또는 ② 가 본다. 대신 컨테이너·nginx·인증 미들웨어·네트워크는 실물로 탄다 — 첫 실행에서 `/pose/frames` 가
+  ⚠️ 이 스크립트가 **못 보는 것**: 검출 품질(카메라 → 관절 좌표). 좌표는 이미 뽑혀 있다. 그 구간은 폰(온디바이스)이
+     본다. 대신 컨테이너·nginx·인증 미들웨어·네트워크는 실물로 탄다 — 첫 실행에서 `/pose/frames` 가
      인증 목록에서 빠져 전부 401 이던 것을 이 모드가 잡았다(2026-12-12).
-
-**② 영상 (`--video`).** 사진 경로(`POST /pose`, 서버 MediaPipe)까지 본다. 하체가 화면에 들어오고
-실제로 스쿼트를 하는 영상이어야 한다. 저장소의 `demo_videos/demo_squat.mp4` 는 **못 쓴다**(얼굴만 잡힌
-실패 테이크, 가시성 0.24 — #196 원인 ①). 영상은 저장소에 두지 않는다(라이선스). 경로를 인자로 준다.
-
-  PYTHONPATH=. .venv/Scripts/python.exe scripts/e1_walkthrough.py --video ~/Downloads/<squat>.mp4
 
 선행: docker compose 3서비스가 떠 있고, exercise_references 에 정답지가 있어야 한다
 (V4 시드. 0행이면 rep 이 살아도 sync_rate 가 0 으로 떨어진다 — #192).
@@ -51,9 +45,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
-import base64
 import json
-import math
 import sys
 import time
 
@@ -77,113 +69,6 @@ _NOT_ASSIGNED_YET = {
 def log(step: str, detail: str = "") -> None:
     print(f"[E1] {step:<34} {detail}")
 
-
-def _drive_video(args, http: httpx.Client, session_id: int, session_nonce: str | None,
-                 ai_headers: dict[str, str]) -> dict | None:
-    """영상을 앱과 같은 3fps 로 골라 사진 경로로 보낸다. 실패하면 None."""
-    import cv2  # 좌표 모드는 OpenCV 없이 돈다
-
-    # ── ③-영상 ─ 영상 프레임을 사진 경로(/pose)로 ─────────────────────────────
-    cap = cv2.VideoCapture(args.video)
-    if not cap.isOpened():
-        log("영상 열기 실패", args.video)
-        return None
-
-    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    log("영상", f"{args.video} ({src_fps:.2f}fps → {args.fps:g}fps 시각 기준 추출, "
-              f"{1000 / args.fps:.0f}ms 간격으로 전송)")
-
-    sent = detected = judged = 0
-    max_rep = 0
-    complete_coaching = partial_coaching = 0
-    last_send_at = None
-    idx = 0
-    next_sample_time = 0.0
-    skipped_msgs: dict[str, int] = {}
-    # 🔴 페이싱 (#714). `--fps` 는 영상에서 «몇 프레임마다 고르나» 만 정했고 보내는 속도는 영상을
-    #    읽는 속도 그대로였다 — 그러면 AI 의 유입 상한(`session_state.MIN_FRAME_INTERVAL_SEC`,
-    #    0.300s)에 걸려 프레임이 `RATE_LIMITED` 로 판정에서 빠진다(실측 11 전송 → 7 판정, rep 0).
-    #    HTTP 는 200 이라 겉으론 정상이고, rep 0 의 원인이 「영상이 못 쓴다」 로 오귀속된다.
-    #    앱은 3fps(`exercise.tsx` intervalMs=330)로 보내므로 같은 fps 를 벽시계 간격으로도 쓴다 —
-    #    새 상수를 만들지 않는다. 간격은 «직전 응답을 받은 시각» 기준이라 요청 지연이 얹혀도 상한
-    #    아래로 내려가지 않는다(상한은 서버 도착 간격으로 재기 때문).
-    send_interval = 1.0 / args.fps
-    next_send_at = 0.0
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        timestamp = idx / src_fps
-        if timestamp + 1e-9 < next_sample_time:
-            idx += 1
-            continue
-        idx += 1
-        next_sample_time = timestamp + 1 / args.fps
-
-        ok, buf = cv2.imencode(".jpg", frame)
-        if not ok:
-            continue
-        payload = {
-            "image": base64.b64encode(buf.tobytes()).decode(),
-            "exercise_type": "squat",
-            "session_id": session_id,
-            "session_nonce": session_nonce,
-        }
-        wait = next_send_at - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        # 첫 프레임은 AI 배정이 끝날 때까지 재시도한다(위 ②-1 참고).
-        attempts = 12 if sent == 0 else 1
-        for attempt in range(attempts):
-            if last_send_at is not None:
-                remaining = last_send_at + 1 / args.fps - time.monotonic()
-                if remaining > 0:
-                    time.sleep(remaining)
-            last_send_at = time.monotonic()
-            rr = http.post(f"{args.ai}/api/v1/pose", json=payload, headers=ai_headers)
-            if rr.status_code != 200:
-                log("프레임 전송 실패", f"{rr.status_code} {rr.text[:160]}")
-                return None
-            body = rr.json()
-            # 🔴 재시도 조건은 «성공했나» 가 아니라 «아직 배정 안 됐나» 다 (#267).
-            #    success 로 판단하면 가시성 미달·속도 상한 프레임까지 «배정 대기» 로 오해해
-            #    12초를 헛기다린다 — 그 둘은 배정이 끝난 뒤에야 나올 수 있는 사유다.
-            if body.get("skip_reason") not in _NOT_ASSIGNED_YET:
-                break
-            if attempt == 0:
-                log("AI 배정 대기", str(body.get("message"))[:90])
-            time.sleep(1.0)
-        if sent == 0 and body.get("skip_reason") in _NOT_ASSIGNED_YET:
-            log("AI 배정 실패", "12회 재시도 후에도 분석기가 배정되지 않았다")
-            return None
-        next_send_at = time.monotonic() + send_interval
-        sent += 1
-
-        # landmarks 는 **스킵된 프레임에도 들어 있다.** 그게 #196 이 속은 지점이라 스킵보다
-        # 먼저 센다 — 「랜드마크 30 · 판정 0」이 로그에 나란히 찍혀야 함정이 보인다.
-        if body.get("landmarks"):
-            detected += 1
-
-        # 🔴 200 은 아무것도 보장하지 않는다. success=false 면 그 프레임은 판정에 안 들어갔다.
-        if not body.get("success"):
-            reason = str(body.get("skip_reason") or "UNKNOWN")
-            skipped_msgs[reason] = skipped_msgs.get(reason, 0) + 1
-            continue
-        if body.get("angles"):
-            judged += 1
-        if body.get("message"):
-            if body.get("rep_completed"):
-                complete_coaching += 1
-            else:
-                partial_coaching += 1
-        rep = body.get("rep_count") or 0
-        if rep > max_rep:
-            max_rep = rep
-            log("rep 완성", f"rep_count={rep} (프레임 {sent}번째)")
-    cap.release()
-    return {"sent": sent, "detected": detected, "judged": judged, "max_rep": max_rep,
-            "complete_coaching": complete_coaching, "partial_coaching": partial_coaching,
-            "skipped": skipped_msgs}
 
 # 앱의 묶음 규칙(`frontend/lib/devicePose/batcher.ts`) — 5장이 모이거나 첫 장이 330ms 묵으면 보낸다.
 _BATCH_FLUSH_COUNT = 5
@@ -274,24 +159,16 @@ def _drive_landmarks(args, http: httpx.Client, session_id: int, session_nonce: s
 
 def main() -> int:
     p = argparse.ArgumentParser(description="E1 통주행 드라이버 (#196)")
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--video", help="스쿼트 영상 경로 (하체가 보여야 한다) — 사진 경로(/pose)로 보낸다")
-    src.add_argument("--landmarks",
+    p.add_argument("--landmarks", required=True,
                      help="녹화된 관절 좌표 JSON (frontend/lib/motion/fixtures/*.json) — 앱의 좌표 경로(/pose/frames)로 보낸다 (#266)")
     p.add_argument("--pose-model", default="blazepose_full",
                    choices=["blazepose_lite", "blazepose_full", "blazepose_heavy"],
                    help="좌표 모드에서 보고할 폰 모델 이름(기록용 — 판정은 안 바뀐다)")
     p.add_argument("--spring", default="http://localhost:8080")
     p.add_argument("--ai", default="http://localhost:8000")
-    # 옛 공개 토큰 자리. /pose 는 이제 세션 nonce 로 인증하므로 쓰지 않는다(B-4). 옛 호출을 깨지 않으려고 받기만 한다.
-    p.add_argument("--ai-token", default=None, help="(사용 안 함 — B-4 이후 /pose 는 세션으로 인증)")
+    # 옛 공개 토큰 자리. 프레임 경로는 이제 세션 nonce 로 인증하므로 쓰지 않는다(B-4). 옛 호출을 깨지 않으려고 받기만 한다.
+    p.add_argument("--ai-token", default=None, help="(사용 안 함 — B-4 이후 프레임 경로는 세션으로 인증)")
     p.add_argument("--exercise-id", type=int, default=1)
-    p.add_argument(
-        "--fps",
-        type=float,
-        default=3.0,
-        help="전송 프레임률 (앱과 같은 3fps). 영상에서 고르는 간격이자 **실제로 보내는 벽시계 간격**이다 (#714)",
-    )
     p.add_argument("--expected-reps", type=int, help="사람이 센 완료 횟수")
     p.add_argument("--expect-complete-coaching", action="store_true",
                    help="완료 이벤트마다 화면용 자세 안내가 있는지도 검사")
@@ -313,8 +190,8 @@ def main() -> int:
             rec_exercise = json.load(fh).get("exercise")
         if _EXERCISE_IDS.get(rec_exercise) != args.exercise_id:
             p.error(f"--landmarks 의 운동({rec_exercise})과 --exercise-id {args.exercise_id} 가 다르다")
-    if not math.isfinite(args.fps) or args.fps <= 0 or (args.expected_reps is not None and args.expected_reps < 0):
-        p.error("fps must be positive and expected-reps must be nonnegative")
+    if args.expected_reps is not None and args.expected_reps < 0:
+        p.error("expected-reps must be nonnegative")
 
     # 매 판 새 계정을 쓴다 — 같은 계정을 재사용하면 «이미 진행 중인 세션»(W005)에 걸려
     # 두 번째 판부터 다른 것을 재게 된다.
@@ -370,7 +247,7 @@ def main() -> int:
     # X-AI-Worker 헤더로만 그 워커에 보낸다 — 헤더가 없으면 무조건 worker 0 이라, 세션이
     # 다른 워커에 있으면 그 프로세스는 이 session_id 를 몰라 SESSION_NOT_FOUND 를 낸다.
     ai_worker = str(session_body.get("aiWorkerIndex", 0))
-    # 세션 소유권 검증값 (#187 안 (d)) — 이 응답으로만 나온다. /pose 에 안 실으면 AI 가
+    # 세션 소유권 검증값 (#187 안 (d)) — 이 응답으로만 나온다. /pose/frames 에 안 실으면 AI 가
     # "소유권 대조 실패"로 프레임을 버리는데, 그 응답이 일부러 SESSION_NOT_FOUND 와
     # 똑같은 모양이라(session 열거 방지) 겉으로는 "배정이 안 끝났다"와 구분이 안 된다.
     session_nonce = session_body.get("sessionNonce")
@@ -399,10 +276,7 @@ def main() -> int:
     ai_headers = {"X-AI-Worker": ai_worker}
 
     # ── ③ 프레임 유입 ───────────────────────────────────────────────────────
-    if args.landmarks:
-        intake = _drive_landmarks(args, http, session_id, session_nonce, ai_headers)
-    else:
-        intake = _drive_video(args, http, session_id, session_nonce, ai_headers)
+    intake = _drive_landmarks(args, http, session_id, session_nonce, ai_headers)
     if intake is None:
         return 1
     sent, detected, judged, max_rep = (intake[k] for k in ("sent", "detected", "judged", "max_rep"))
@@ -415,10 +289,10 @@ def main() -> int:
     log("자세 안내", f"완료 {complete_coaching}건 · 깊이 미확인 {partial_coaching}건")
     for reason, n in skipped_msgs.items():
         log("  스킵", f"{n}회 — {reason}")
-    # 페이싱을 넣은 뒤에도 이게 0 이 아니면 «영상» 이 아니라 «드라이버» 가 원인이다 — 판정
-    # 프레임을 잘라먹은 채 rep 을 읽으면 #714 의 오귀속이 그대로 되풀이된다.
+    # 이게 0 이 아니면 «녹화» 가 아니라 «드라이버» 가 원인이다 — 판정 프레임을 잘라먹은 채 rep 을 읽으면
+    # #714 의 오귀속이 그대로 되풀이된다.
     if skipped_msgs.get(PoseSkipReason.RATE_LIMITED.value):
-        log("  ⚠️ RATE_LIMITED", f"--fps {args.fps:g} 의 간격이 AI 유입 상한보다 짧다 — fps 를 낮춰서 다시")
+        log("  ⚠️ RATE_LIMITED", "AI 의 초당 수락 장수 상한에 걸렸다 — 드라이버 전송 간격을 확인할 것")
 
     # ── ④ 세션 종료 ─────────────────────────────────────────────────────────
     r = http.patch(f"{args.spring}/sessions/{session_id}/end", headers=auth)

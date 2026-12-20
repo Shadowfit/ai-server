@@ -1,25 +1,19 @@
-"""실시간 /pose 의 대상 연속성 (2026-12-10, docs/decisions/on-device-landmarks-input-design.md §11).
+"""실시간 프레임 경로의 대상 연속성 (2026-12-10, docs/decisions/on-device-landmarks-input-design.md §11).
 
-서버 MediaPipe 는 한 사람만 내고, 추적을 놓치면 다른 사람·거울 속 모습으로 넘어갈 수 있다. 몸통이 순간이동하면
+MediaPipe(지금은 앱이 돌린다)는 한 사람만 내고, 추적을 놓치면 다른 사람·거울 속 모습으로 넘어갈 수 있다. 몸통이 순간이동하면
 그 프레임을 버리고 진행 중 시도를 무효화한다 — «잘못 세느니 안 센다».
 """
-import time
 import unittest
-from unittest import mock
 
-import numpy as np
-
-from app.api.endpoints import pose as pose_endpoint
 from app.core.pose_filter import (
     LIVE_MAX_TORSO_SCALE_RATIO,
     LIVE_MAX_TORSO_SHIFT_X,
     LiveTargetContinuity,
 )
 from app.grpc.session_state import get_registry
-from app.models.pose import Landmark, PoseRequest, PoseSkipReason
+from app.models.pose import Landmark, PoseSkipReason
+from tests import frames_driver
 from tests.test_squat_analyzer import _frame
-
-_BLANK_IMAGE = np.zeros((4, 4, 3), dtype=np.uint8)
 
 
 def _moved(landmarks: list[Landmark], dx: float = 0.0, scale: float = 1.0) -> list[Landmark]:
@@ -84,27 +78,23 @@ class LiveTargetContinuityTest(unittest.TestCase):
         self.assertTrue(cont.check(_moved(_frame(172), dx=0.4), 1.0))
 
 
-def _fake_lease(detect_fn):
-    class _L:
-        def __enter__(self):
-            return mock.Mock(detect=detect_fn)
-
-        def __exit__(self, *exc):
-            return False
-
-    return lambda _session_id: _L()
-
-
 class LivePoseTargetChangeTest(unittest.TestCase):
+    """좌표 경로(`/pose/frames`)로 본다 — 2026-12-20 사진 경로 삭제 뒤 유일한 프레임 경로다."""
+
+    def setUp(self) -> None:
+        self._t_ms = 0
+
     def _run(self, session_id, landmarks):
-        req = PoseRequest(image="", session_nonce="test-nonce", session_id=session_id, exercise_type="squat")
-        with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
-            mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: landmarks)), \
-            mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True):
-            return pose_endpoint.detect_pose(req)
+        res = frames_driver.send(session_id, landmarks, self._t_ms)
+        self._t_ms += frames_driver.FRAME_INTERVAL_MS
+        return res
+
+    def _reasons(self, res):
+        return [s.reason for s in res.skipped]
 
     def _session(self, session_id):
-        state = get_registry().create(session_nonce="test-nonce", session_id=session_id,
+        get_registry().remove(session_id)
+        state = get_registry().create(session_nonce=frames_driver.NONCE, session_id=session_id,
                                       exercise_id=1, reference_angles=[])
         self.addCleanup(get_registry().remove, session_id)
         return state
@@ -112,13 +102,12 @@ class LivePoseTargetChangeTest(unittest.TestCase):
     def test_target_change_skips_frame_and_invalidates_attempt(self) -> None:
         state = self._session(9301)
         first = self._run(9301, _frame(172))
-        self.assertTrue(first.success)
+        self.assertEqual(first.accepted, 1)
 
         res = self._run(9301, _moved(_frame(172), dx=0.4))
 
-        self.assertFalse(res.success)
-        self.assertEqual(res.skip_reason, PoseSkipReason.TARGET_CHANGED)
-        self.assertIsNotNone(res.landmarks, "오버레이용 landmarks 는 그대로 준다")
+        self.assertEqual(res.accepted, 0)
+        self.assertEqual(self._reasons(res), [PoseSkipReason.TARGET_CHANGED])
         self.assertEqual(state.target_change_count, 1)
         self.assertEqual(state.squat_counter.stage, "waiting_for_standing", "진행 중 시도가 무효화되지 않았다")
         self.assertEqual(len(state.current_rep_frames), 0)
@@ -129,12 +118,10 @@ class LivePoseTargetChangeTest(unittest.TestCase):
         """새 위치를 기준으로 다시 잡는다. 화면 가장자리면 가시성 갈래가 먼저라 왼쪽·오른쪽 0.2 씩만 옮긴다."""
         self._session(9302)
         left, right = _moved(_frame(172), dx=-0.2), _moved(_frame(172), dx=0.2)
-        self.assertTrue(self._run(9302, left).success)
-        self.assertEqual(self._run(9302, right).skip_reason, PoseSkipReason.TARGET_CHANGED)
-        # 프레임 시각은 서버 단조시계다 — Windows 해상도(~15ms) 안에 연달아 부르면 같은 시각이라 카운터가 버린다.
-        time.sleep(0.05)
+        self.assertEqual(self._run(9302, left).accepted, 1)
+        self.assertEqual(self._reasons(self._run(9302, right)), [PoseSkipReason.TARGET_CHANGED])
         res = self._run(9302, right)
-        self.assertTrue(res.success, res.skip_reason)
+        self.assertEqual(res.accepted, 1, res.skipped)
 
 
 if __name__ == "__main__":

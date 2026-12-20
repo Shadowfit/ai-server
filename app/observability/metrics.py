@@ -122,55 +122,6 @@ def bind_complete_callback_pool(pool) -> None:
     complete_callback_in_flight.set_function(pool.in_flight)
 
 
-# 검출기 풀 (#678). 크기가 곧 동시 활성 세션 상한이라, in_use 가 capacity 에 붙으면 새 세션이 «세션 없음» 으로 거절된다.
-# 🔴 그 거절은 응답에서 SESSION_NOT_FOUND 로 통일돼 있다(#605·#187 — 열거 방지). 원인을 응답으로 가르지 말고 여기서 센다.
-detector_pool_in_use = Gauge(
-    "shadowfit_ai_detector_pool_in_use",
-    "검출기 풀에서 배정됐거나 만드는 중인 자리 수 (#678). 풀이 아직 안 만들어졌으면 NaN",
-)
-detector_pool_capacity = Gauge(
-    "shadowfit_ai_detector_pool_capacity",
-    "검출기 풀 크기 = 동시 활성 세션 상한 (#678). 풀이 아직 안 만들어졌으면 NaN",
-)
-detector_pool_rejected_total = Counter(
-    "shadowfit_ai_detector_pool_rejected",
-    "자리가 없어 검출기 배정을 거절한 횟수 (#678). 응답은 SESSION_NOT_FOUND 로 나간다",
-)
-# 같은 session_id 를 다른 스레드가 만드는 중일 때 그 완료를 기다린 시간(#599 대기 경로). 버킷은 해상도이지 판정선이 아니다.
-detector_pool_build_wait_seconds = Histogram(
-    "shadowfit_ai_detector_pool_build_wait_seconds",
-    "중복·재시도 acquire 가 같은 세션의 검출기 생성 완료를 기다린 시간 (#678)",
-    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
-)
-
-
-def bind_detector_pool(status_fn) -> None:
-    """풀의 (in_use, capacity) 를 «스크레이프 시점에» 읽도록 붙인다. status_fn 이 None 을 주면 아직 풀이 없다."""
-
-    def _read(i: int):
-        def f() -> float:
-            st = status_fn()
-            return float("nan") if st is None else float(st[i])
-        return f
-
-    detector_pool_in_use.set_function(_read(0))
-    detector_pool_capacity.set_function(_read(1))
-
-
-def record_detector_rejected() -> None:
-    try:
-        detector_pool_rejected_total.inc()
-    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
-        pass
-
-
-def record_detector_build_wait(seconds: float) -> None:
-    try:
-        detector_pool_build_wait_seconds.observe(seconds)
-    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
-        pass
-
-
 # 세션 지속시간 (#674) — SessionState 생성부터 끝(정상 종료 stopped · 방치 정리 reaped)까지.
 # ⚠️ 재부착은 새 SessionState 라 그때부터 다시 센다 — 이 값은 «AI 가 그 세션을 붙들고 있던 시간» 이지 사용자 운동 시간이 아니다.
 #    사용자 운동 시간은 Spring 의 세션 행(started_at~ended_at)이 정본이다.

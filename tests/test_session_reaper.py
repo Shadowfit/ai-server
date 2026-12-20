@@ -1,16 +1,15 @@
 """방치된 세션 정리(session_reaper)와 StartAnalysis 멱등.
 
-[왜 필요한가] 세션 상태는 프로세스 메모리에만 있고 지우는 곳이 `StopAnalysis` 하나였다. 그 통보가 안 오면 상태와
-검출기(약 100MB)가 재기동까지 남아 풀(= 동시 세션 상한)이 줄어든다. 그리고 `StartAnalysis` 가 같은 id 로 다시 오면
+[왜 필요한가] 세션 상태는 프로세스 메모리에만 있고 지우는 곳이 `StopAnalysis` 하나였다. 그 통보가 안 오면 상태가
+재기동까지 남는다. 그리고 `StartAnalysis` 가 같은 id 로 다시 오면
 `create()` 가 진행 중이던 상태를 덮어써 세션이 처음으로 되돌아갔다.
 
-시간은 `now=` 로 주입한다(accept_frame 과 같은 방식) — 실제로 기다리지 않는다.
+시간은 `now=` 로 주입한다 — 실제로 기다리지 않는다.
 """
 
 from __future__ import annotations
 
 import threading
-from unittest.mock import patch
 
 import exercise_pb2
 from app.grpc import session_reaper
@@ -19,27 +18,6 @@ from app.grpc.session_state import SessionStateRegistry
 from app.observability import metrics
 
 SQUAT_ID = 1
-
-
-class _FakePool:
-    """DetectorPool 대역 — 반납된 세션을 기록한다. `fail_on` 의 세션은 반납이 예외로 실패한다."""
-
-    def __init__(self, fail_on: set[int] | None = None) -> None:
-        self.released: list[int] = []
-        self._fail_on = fail_on or set()
-
-    def release(self, session_id: int) -> bool:
-        if session_id in self._fail_on:
-            raise RuntimeError("close 실패")
-        self.released.append(session_id)
-        return True
-
-    # StartAnalysis 경로용
-    def status(self):
-        return 0, 10
-
-    def acquire(self, _session_id):
-        return True
 
 
 def _make(registry: SessionStateRegistry, session_id: int):
@@ -117,34 +95,20 @@ def test_정리된_세션은_최근_종료_기록을_남기지_않는다():
     assert registry.was_recently_stopped(1) is False
 
 
-# ─── 정리 한 번 (검출기 반납·지표) ───────────────────────────────────────
+# ─── 정리 한 번 (지표) ───────────────────────────────────────
 
 
-def test_정리하면_검출기를_반납하고_지표를_올린다():
+def test_정리하면_상태를_지우고_지표를_올린다():
     registry = SessionStateRegistry()
     for sid in (1, 2, 3):
         _make(registry, sid).last_seen_mono = 0.0
-    pool = _FakePool()
     before = metrics.sessions_reaped_total._value.get()
 
-    reaped = session_reaper.reap_once(registry, pool, max_idle_sec=10, now=100.0)
+    reaped = session_reaper.reap_once(registry, max_idle_sec=10, now=100.0)
 
     assert sorted(reaped) == [1, 2, 3]
-    assert sorted(pool.released) == [1, 2, 3]
-    assert metrics.sessions_reaped_total._value.get() == before + 3
-
-
-def test_한_세션의_반납이_실패해도_나머지는_정리한다():
-    registry = SessionStateRegistry()
-    for sid in (1, 2, 3):
-        _make(registry, sid).last_seen_mono = 0.0
-    pool = _FakePool(fail_on={2})
-
-    reaped = session_reaper.reap_once(registry, pool, max_idle_sec=10, now=100.0)
-
-    assert sorted(reaped) == [1, 2, 3]                 # 상태는 전부 지웠다
-    assert sorted(pool.released) == [1, 3]             # 반납은 실패한 하나만 빠졌다
     assert registry.active_count() == 0
+    assert metrics.sessions_reaped_total._value.get() == before + 3
 
 
 def test_정리할_것이_없으면_지표도_안_오른다():
@@ -152,15 +116,14 @@ def test_정리할_것이_없으면_지표도_안_오른다():
     _make(registry, 1).last_seen_mono = 99.0
     before = metrics.sessions_reaped_total._value.get()
 
-    assert session_reaper.reap_once(registry, _FakePool(), max_idle_sec=10, now=100.0) == []
+    assert session_reaper.reap_once(registry, max_idle_sec=10, now=100.0) == []
     assert metrics.sessions_reaped_total._value.get() == before
 
 
 def test_run_reaper_는_stop_이_set_되면_끝난다():
     stop = threading.Event()
     stop.set()
-    with patch("app.core.mediapipe_detector.get_pool", return_value=_FakePool()):
-        session_reaper.run_reaper(stop, interval_sec=0.01, max_idle_sec=10)   # 돌아오면 통과 — 안 돌아오면 테스트가 멈춘다
+    session_reaper.run_reaper(stop, interval_sec=0.01, max_idle_sec=10)   # 돌아오면 통과 — 안 돌아오면 테스트가 멈춘다
 
 
 # ─── StartAnalysis 멱등 ─────────────────────────────────────────────────
@@ -174,8 +137,7 @@ class _Ctx:
 def _start(session_id: int):
     servicer = ExerciseServicer()
     request = exercise_pb2.AnalyzeRequest(exercise_id=SQUAT_ID, session_id=session_id, persona="BEGINNER")
-    with patch("app.grpc.exercise_servicer.get_pool", return_value=_FakePool()):
-        return servicer.StartAnalysis(request, _Ctx())
+    return servicer.StartAnalysis(request, _Ctx())
 
 
 def test_StartAnalysis_가_같은_id_로_다시_오면_진행_중인_상태를_덮어쓰지_않는다():

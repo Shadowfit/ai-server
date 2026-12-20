@@ -27,7 +27,6 @@ from app.core.dtw_calculator import resolve_sync_thresholds
 from app.grpc import spring_client
 from app.grpc.callback_pool import CallbackPool
 from app.grpc.correlation import wrap as correlation_wrap
-from app.core.mediapipe_detector import get_pool
 from app.grpc.session_state import get_registry
 from app.models.pose import Landmark
 from app.observability import metrics
@@ -74,12 +73,6 @@ def _parse_reference_poses(
         logger.warning("reference 좌표 %d/%d 프레임에 영상 비율 표식이 없다 — 보정 없이(1.0) 각도를 잰다. "
                        "관리자 화면에서 기준 영상을 다시 올리면 표식이 생긴다.", missing_aspect, len(sequences))
     return sequences
-
-
-def _runs_on_device(session_id: int) -> bool:
-    """이 프로세스에 좌표 입력(온디바이스)으로 이미 돌고 있는 세션인가 — 검출기 풀 자리가 필요 없는 세션."""
-    state = get_registry().get(session_id)
-    return state is not None and state.input_source == "device"
 
 
 def _resolve_request_sync_thresholds(request, session_id: int, where: str) -> tuple[float, float]:
@@ -158,7 +151,7 @@ def _extract_reference_poses_from_video(path: str) -> list:
 
     실패는 `ReferenceExtractionError` 로 올린다 — 메시지는 관리자 화면에 그대로 뜨는 한국어 사유다.
     """
-    from app.api.endpoints.pose import _landmarks_to_json
+    from app.api.endpoints.frame_common import _landmarks_to_json
     from app.core.reference_builder import _segment_reps
     from app.core.video_processor import analyze_video
 
@@ -272,36 +265,10 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
                 session_id,
             )
 
-        # 검출기 자리 확보 (#164). 풀 크기 = 동시 활성 세션 상한이고, 그 상한은 컨테이너
-        # 메모리에서 유도된다(검출기 1개 = 98.7MB). 자리가 없으면 «받아놓고 느려지는» 대신
-        # 여기서 거절한다 — 받아버리면 진행 중인 다른 세션까지 같이 나빠진다.
-        #
-        # 좌표 입력으로 이미 돌고 있는 세션(중복 StartAnalysis)은 자리를 다시 잡지 않는다 — 첫 묶음에서 놓은
-        # 자리라(pose_frames → release_unused_seat) 여기서 잡으면 아무도 다시 놓지 않는다.
-        #
-        # 앱이 «좌표로 보낸다» 고 미리 밝힌 세션(input_source="device", 2026-12-17)도 잡지 않는다. 예전에는 첫 묶음까지
-        # 자리를 쥐었다 놓았는데, 워커당 자리가 2개뿐이라 시작이 몰리면 좌표 세션이 «풀 소진» 으로 거절됐다
-        # (c7i.xlarge 실측 11건, loadtest/results/pose-frames-capacity-xlarge-ceiling-2026-12-17). 밝히지 않은
-        # 구버전 앱은 예전처럼 잡고, 첫 묶음에서 놓는다.
-        declared_device = request.input_source == "device"
-        used, cap = get_pool().status()
-        if declared_device:
-            logger.info("세션 %s 는 좌표 입력으로 시작한다고 밝혔다 — 검출기 자리를 잡지 않는다", session_id)
-        elif not _runs_on_device(session_id) and not get_pool().acquire(session_id):
-            logger.warning(
-                "세션 %s 거절 — 검출기 풀 소진 (%d/%d). 동시 세션 상한에 걸렸다. "
-                "더 받으려면 컨테이너 메모리 한도(AI_MEM_LIMIT)를 올릴 것.",
-                session_id, used, cap,
-            )
-            # Spring 의 StartAnalysis onNext 는 success 필드를 읽지 않는다. success=False 를
-            # 정상 응답으로 보내면 세션이 IN_PROGRESS 에 남아 클라는 SESSION_NOT_FOUND 만
-            # 반복해서 받는다. onError 경로가 세션을 FAILED 로 정리하도록 명시적으로 거절한다.
-            context.abort(
-                grpc.StatusCode.RESOURCE_EXHAUSTED,
-                "동시 분석 세션 상한에 도달했습니다.",
-            )
+        # 검출기 자리는 잡지 않는다 — 관절은 앱(웹은 브라우저)이 찾고 서버는 좌표만 판정한다. 사진 경로(`POST /pose`)와
+        # 세션별 검출기 풀(#164)은 2026-12-20 걷어냈다. 그래서 «풀 소진» 거절(RESOURCE_EXHAUSTED)도 없다.
 
-        # 소유권 비밀값을 세션 상태에 보관한다 (#187 안 (d)). POST /pose 가 동봉한 값과
+        # 소유권 비밀값을 세션 상태에 보관한다 (#187 안 (d)). POST /pose/frames 가 동봉한 값과
         # 여기를 대조한다. proto3 라 «없음» 이 빈 문자열로 오므로 None 으로 되돌린다 —
         # 빈 문자열을 그대로 두면 «빈 값을 보낸 요청» 과 «값이 없는 세션» 이 같아진다.
         #
@@ -394,18 +361,6 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
                 message="기준 좌표를 복원하지 못했습니다.",
             )
 
-        # 재부착도 검출기가 있어야 프레임을 처리한다. 이미 있으면 acquire 가 True 를 돌려준다.
-        # 좌표 입력으로 살아 있는 세션은 예외 — 검출기를 안 쓰고, 잡으면 놓을 곳이 없다(StartAnalysis 와 같은 이유).
-        # 프로세스가 재시작돼 상태가 없으면 입력 방식도 모르므로 잡는다 — 첫 좌표 묶음이 다시 놓는다.
-        if not _runs_on_device(session_id) and not get_pool().acquire(session_id):
-            used, cap = get_pool().status()
-            logger.warning("세션 %s 재부착 거절 — 검출기 풀 소진 (%d/%d)", session_id, used, cap)
-            return exercise_pb2.ReattachResponse(
-                success=False,
-                session_id=session_id,
-                message="동시 세션 상한에 걸렸습니다.",
-            )
-
         depth_mode = request.depth_mode or "FULL"
         if depth_mode not in ("FULL", "HALF"):
             logger.warning(
@@ -471,9 +426,6 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
 
         registry = get_registry()
         state = registry.remove(session_id)
-        # 검출기 반납 — 세션이 없었더라도 자리는 회수한다(상태와 풀이 어긋난 경우 대비).
-        # close() 하면 메모리가 100% 회수된다(M2 실측). 안 하면 세션 회전마다 98.7MB 씩 샌다.
-        get_pool().release(session_id)
         if state is None:
             # 아웃박스가 at-least-once 라 같은 StopAnalysis 가 두 번 올 수 있다(#152). 전에는
             # 두 번째가 무조건 success=False 였고, 그러면 Spring 은 «이미 처리됨»(가) 과
@@ -531,7 +483,7 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         # 「사람이 안 왔다」가 아니라 「하체가 프레임 밖이었다」라는 것을 여기서만 알 수 있다.
         #
         # 🔴 **판정 0 이면 무조건 찍는다.** 「가시성 스킵이 있을 때만」으로 걸면 정작 제일 나쁜
-        #    경우를 놓친다 — 사람을 아예 못 찾은 세션은 `pose.py:80`(NO_POSE)이 `accept_frame`
+        #    경우를 놓친다 — 사람을 아예 못 찾은 세션은 (예전 사진 경로의 NO_POSE 처럼) 판정
         #    **앞에서** 반환하므로 세 카운터가 전부 0 이고, 그러면 위 #143 로그도 이 로그도
         #    안 찍혀 **StopAnalysis 가 프레임 유입에 대해 아무 말도 안 한다.** 리포트만 전 필드
         #    0 으로 나오고 왜인지는 어디에도 안 남는다 — #196 이 겪은 것이 정확히 그 상태다.
@@ -703,7 +655,7 @@ def _send_complete_analysis(state) -> None:
     # 세션이 끝나면 SessionState 째 사라지므로, 다음 rep 완성을 기다리며 재시도할 기회가
     # 더 없다 — 마지막으로 한 번 더 비워본다 (#193 재전송,
     # feedback-batch-retransmission.md §7). 이 시도도 실패하면 허용되는 손실로 둔다.
-    from app.api.endpoints.pose import flush_pending_feedback
+    from app.api.endpoints.frame_common import flush_pending_feedback
     from app.grpc.session_sender import get_session_sender
 
     # rep 마다의 전송은 응답 뒤 전송 큐로 나간다(#676) — 그 세션 줄이 다 돌기 전에 완료 보고를 보내면 리포트가 마지막 rep 을

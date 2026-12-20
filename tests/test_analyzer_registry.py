@@ -129,29 +129,6 @@ def test_StartAnalysis_는_거절_시_세션_상태를_만들지_않는다():
     assert get_registry().get(session_id) is None
 
 
-def test_StartAnalysis_는_검출기_풀_소진을_abort_로_거절한다():
-    """success=False 응답은 Spring 이 성공으로 삼키므로 RESOURCE_EXHAUSTED 여야 한다."""
-
-    class _ExhaustedPool:
-        def status(self):
-            return 1, 1
-
-        def acquire(self, _session_id):
-            return False
-
-    servicer = ExerciseServicer()
-    context = _FakeContext()
-    session_id = 9876
-    request = exercise_pb2.AnalyzeRequest(
-        exercise_id=SQUAT_ID, session_id=session_id, persona="BEGINNER"
-    )
-
-    with patch("app.grpc.exercise_servicer.get_pool", return_value=_ExhaustedPool()):
-        _assert_aborted(lambda: servicer.StartAnalysis(request, context))
-
-    assert context.abort_code == grpc.StatusCode.RESOURCE_EXHAUSTED
-
-
 # ─── ReattachAnalysis — success=False 로 거절 ──────────────────────────────────
 
 

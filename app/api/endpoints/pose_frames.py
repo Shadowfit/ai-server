@@ -1,19 +1,17 @@
-"""좌표 입력 API — `POST /pose/frames` (2026-12-10, ADR-0014 1단계).
+"""좌표 입력 API — `POST /pose/frames` (2026-12-10, ADR-0014 1단계). 2026-12-20 부터 **유일한 프레임 경로**다.
 
-폰이 MediaPipe 를 돌려 관절 좌표만 묶어 보낸다. 서버는 사진 디코딩·추론 없이 **사진 경로와 같은 분석기**로 판정한다.
+폰(웹은 브라우저)이 MediaPipe 를 돌려 관절 좌표만 묶어 보낸다. 서버는 사진 디코딩·추론 없이 분석기로 판정한다.
 설계: docs/decisions/on-device-landmarks-input-design.md §2~§7.
 
-사진 경로(`pose.py`)와 다른 것:
+예전 사진 경로(`POST /pose`, 2026-12-20 삭제)와 다른 것:
 - 한 요청에 프레임 1~10장 → 분석기를 장마다 부르고, 응답은 묶음 안 사건(rep 완성·미인정·코칭)을 **일어난 순서대로** 담는다.
 - 시각은 **촬영 시각**(t_ms)이다. 서버 도착 간격은 판정에 안 쓴다 — 묶음으로 몰려 오므로 동작과 무관하다.
 - 도착 간격 상한(`MIN_FRAME_INTERVAL_SEC` 0.3)은 안 건다 — 묶음 안 간격은 ~67ms 라 전부 잘린다. 대신 촬영 간격 하한(20ms)과
   서버 도착 기준 초당 수락 장수 상한(남용 방어)을 둔다.
-- 검출기 풀(`lease_detector`)을 안 쓴다 — 관문은 registry 조회와 nonce 대조로 충분하다. StartAnalysis 가 입력 방식을
-  모르고 잡아 둔 풀 자리는 **첫 묶음에서 돌려준다**(`release_unused_seat`) — 안 그러면 좌표 세션도 «검출기 1개 = 98.7MB» 공식에
-  묶여 동시 세션 상한이 사진 경로와 같아진다(2026-12-16).
+- 검출기를 안 쓴다 — 관문은 registry 조회와 nonce 대조로 충분하다. (사진 경로 시절의 세션별 검출기 풀은 2026-12-20 같이 걷어냈다.)
 
 같은 것: nonce 대조(첫 줄에서), «세션 없음» 과 같은 거절 모양, 세션 락 범위(묶음 전체를 한 번), 대상 연속성 검사,
-Spring 전송(`pose.finish_rep`)·미인정 기록 — 락 밖에서, 묶음 처리가 끝난 뒤 순서대로.
+Spring 전송(`frame_common.finish_rep`)·미인정 기록 — 락 밖에서, 묶음 처리가 끝난 뒤 순서대로.
 """
 
 import logging
@@ -23,7 +21,7 @@ from dataclasses import dataclass, field
 from fastapi import APIRouter, Request
 from fastapi.responses import ORJSONResponse
 
-from app.api.endpoints.pose import (
+from app.api.endpoints.frame_common import (
     _landmarks_to_json,
     _owns_session,
     _rejected_count,
@@ -31,7 +29,6 @@ from app.api.endpoints.pose import (
     finish_rep,
 )
 from app.core.analyzer_registry import get_analyzer
-from app.core.mediapipe_detector import release_unused_seat
 from app.core.lunge_analyzer import StreamingLungeAnalyzer
 from app.core.squat_analyzer import StreamingSquatAnalyzer
 from app.grpc.session_state import PerRepFrame, get_registry
@@ -247,13 +244,11 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
         return PoseFramesResponse(success=False, skip_reason=PoseSkipReason.UNSUPPORTED_EXERCISE,
                                   message=f"미지원 운동: {state.exercise_type}")
 
-    started_now = False
     with state.state_lock:
         # 입력 방식 고정(§5) — 사진으로 시작한 세션에 좌표가 오면 거절한다.
         if state.input_source is None:
             state.input_source = "device"
             state.pose_model = req.pose_model
-            started_now = True
             logger.info("세션 %s 좌표 입력으로 시작 (pose_model=%s)", req.session_id, req.pose_model)
         elif state.input_source != "device":
             logger.warning("세션 %s 는 %s 입력으로 시작했다 — 좌표 묶음을 거절한다 (§5)",
@@ -268,10 +263,6 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
             if state.exercise_type == "squat" and state.squat_counter is not None else None
         )
         lunge_progress = state.lunge_state.progress() if state.lunge_state is not None else None
-
-    # 좌표 세션은 검출기가 필요 없다 — StartAnalysis 가 잡아 둔 자리를 놓는다(세션 락 밖에서: 풀 락과 순서를 엮지 않는다).
-    if started_now and release_unused_seat(req.session_id):
-        logger.info("세션 %s 좌표 입력 — 검출기 풀 자리를 돌려줬다", req.session_id)
 
     # 락 밖 — Spring 전송은 묶음 안에서 일어난 순서대로.
     last_sync_rate = None

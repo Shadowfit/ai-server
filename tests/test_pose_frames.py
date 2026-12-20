@@ -9,11 +9,11 @@ from unittest import mock
 
 from starlette.requests import Request
 
-from app.api.endpoints import pose as pose_endpoint
+from app.api.endpoints import frame_common
 from app.api.endpoints import pose_frames
 from app.core.analyzer_registry import get_analyzer
 from app.grpc.session_state import SessionState, get_registry
-from app.models.pose import Landmark, PoseFramesRequest, PoseRequest, PoseSkipReason
+from app.models.pose import Landmark, PoseFramesRequest, PoseSkipReason
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "lib" / "motion" / "fixtures"
 _RECORDINGS = [
@@ -42,15 +42,15 @@ def _standing_lm() -> list[list[float]]:
 
 
 class _SpringMocks:
-    """Spring 전송을 가로채 «무엇을 보냈나» 를 기록한다 — 두 경로의 전송 내용을 비교하려고."""
+    """Spring 전송을 가로채 «무엇을 보냈나» 를 기록한다."""
 
     def __init__(self, test: unittest.TestCase):
         self.batches: list[list] = []
         self.rejected: list[dict] = []
         for target, attr, fn in (
-            (pose_endpoint.spring_client, "report_pose_data_batch", self._batch),
-            (pose_endpoint.spring_client, "send_rejected_attempt", self._rejected),
-            (pose_endpoint, "flush_pending_feedback", lambda _state: None),
+            (frame_common.spring_client, "report_pose_data_batch", self._batch),
+            (frame_common.spring_client, "send_rejected_attempt", self._rejected),
+            (frame_common, "flush_pending_feedback", lambda _state: None),
         ):
             patcher = mock.patch.object(target, attr, fn)
             patcher.start()
@@ -134,7 +134,7 @@ class EquivalenceTest(_Base):
             total += last.rep_count
         self.assertGreater(total, 5)
 
-    def test_spring_payload_matches_photo_path_shape(self) -> None:
+    def test_spring_payload_shape(self) -> None:
         """rep 번호가 1부터 차례로, 각 배치 안 시각이 단조 증가, 세션 첫 프레임이 0초."""
         rec = _load("squat_normal_01.json")
         state, _, _, spring = self._replay_frames(rec, 3, "squat")
@@ -276,7 +276,7 @@ class RateLimitTest(_Base):
 
 
 class SessionRuleTest(_Base):
-    """§8-4·§8-6 — 입력 방식 섞기 거절, 소유권, 검출기 풀 미사용."""
+    """§8-4·§8-6 — 입력 방식 섞기 거절, 소유권."""
 
     def setUp(self) -> None:
         _SpringMocks(self)
@@ -289,16 +289,6 @@ class SessionRuleTest(_Base):
         state = self._session()
         state.input_source = "server"
         res = self._send(state, [{"t_ms": 0, "lm": _standing_lm()}])
-        self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
-
-    def test_device_session_rejects_photos(self) -> None:
-        state = self._session()
-        self._send(state, [{"t_ms": 0, "lm": _standing_lm()}])
-        self.assertEqual(state.input_source, "device")
-        req = PoseRequest(image="", session_nonce=_NONCE, session_id=state.session_id, exercise_type="squat")
-        with mock.patch.object(pose_endpoint, "base64_to_image", side_effect=AssertionError("디코딩까지 가면 안 된다")):
-            res = pose_endpoint.detect_pose(req)
-        self.assertFalse(res.success)
         self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
 
     def test_wrong_or_missing_nonce_looks_like_missing_session(self) -> None:
@@ -315,12 +305,6 @@ class SessionRuleTest(_Base):
         req = PoseFramesRequest(session_id=987654321, session_nonce=_NONCE, pose_model="blazepose_full",
                                 image_aspect_ratio=0.5625, frames=[{"t_ms": 0, "lm": _standing_lm()}])
         self._assert_not_found(pose_frames.detect_pose_frames(req, _request()))
-
-    def test_does_not_use_detector_pool(self) -> None:
-        state = self._session()
-        with mock.patch.object(pose_endpoint, "lease_detector", side_effect=AssertionError("검출기 풀을 쓰면 안 된다")):
-            res = self._send(state, [{"t_ms": 0, "lm": _standing_lm()}])
-        self.assertTrue(res.success)
 
     def test_body_limit(self) -> None:
         state = self._session()
@@ -363,130 +347,43 @@ class RequestValidationTest(unittest.TestCase):
                 self._make(**over)
 
 
-class _FakeDetector:
-    def __init__(self):
-        self.closed = False
+class StartAnalysisCapacityTest(_Base):
+    """StartAnalysis 는 «자리 없음» 으로 거절하지 않는다 — 검출기 풀(#164)을 사진 경로와 함께 2026-12-20 걷어냈다.
 
-    def close(self):
-        self.closed = True
+    예전에는 입력 방식을 밝히지 않은 세션이 풀 자리를 잡았고, 자리가 없으면 RESOURCE_EXHAUSTED 로 끊겼다.
+    """
 
-
-class DetectorSeatTest(_Base):
-    """좌표 세션은 첫 묶음에서 검출기 풀 자리를 돌려준다(2026-12-16) — 안 그러면 동시 세션 상한이 메모리 공식에 묶인다."""
-
-    def setUp(self) -> None:
-        _SpringMocks(self)
-
-    def _pool(self, capacity: int):
-        from app.core import mediapipe_detector
-        pool = mediapipe_detector.DetectorPool(capacity=capacity)
-        for target, attr, value in ((mediapipe_detector, "PoseDetector", _FakeDetector),
-                                    (mediapipe_detector, "_pool", pool)):
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return pool
-
-    def test_first_batch_releases_seat(self) -> None:
-        pool = self._pool(capacity=1)
-        state = self._session()
-        self.assertTrue(pool.acquire(state.session_id))   # StartAnalysis 가 잡은 자리
-        self.assertEqual(pool.status(), (1, 1))
-        self.assertTrue(self._send(state, [{"t_ms": 0, "lm": _standing_lm()}]).success)
-        self.assertEqual(pool.status(), (0, 1))
-        # 두 번째 묶음은 놓을 자리가 없어도 그대로 처리한다
-        self.assertTrue(self._send(state, [{"t_ms": 100, "lm": _standing_lm()}]).success)
-
-    def test_device_sessions_are_not_capped_by_pool(self) -> None:
-        pool = self._pool(capacity=1)
-        for _ in range(3):
-            state = self._session()
-            self.assertTrue(pool.acquire(state.session_id), "앞 좌표 세션이 자리를 안 놓았다")
-            self._send(state, [{"t_ms": 0, "lm": _standing_lm()}])
-
-    def test_photo_session_keeps_seat(self) -> None:
-        pool = self._pool(capacity=1)
-        state = self._session()
-        pool.acquire(state.session_id)
-        state.input_source = "server"
-        res = self._send(state, [{"t_ms": 0, "lm": _standing_lm()}])
-        self.assertEqual(res.skip_reason, PoseSkipReason.SESSION_NOT_FOUND)
-        self.assertEqual(pool.status(), (1, 1))
-
-    def test_release_waits_for_lease_in_use(self) -> None:
-        import threading
-        pool = self._pool(capacity=1)
-        pool.acquire(5)
-        lease = pool.lease(5)
-        detector = lease.__enter__()
-        done = threading.Event()
-        threading.Thread(target=lambda: (pool.release_unused(5), done.set()), daemon=True).start()
-        self.assertFalse(done.wait(0.2), "쓰는 중인 검출기를 기다리지 않고 닫았다")
-        self.assertFalse(detector.closed)
-        lease.__exit__(None, None, None)
-        self.assertTrue(done.wait(2.0))
-        self.assertTrue(detector.closed)
-
-
-class StartAndReattachSeatTest(_Base):
-    """좌표로 돌고 있는 세션에 StartAnalysis·ReattachAnalysis 가 다시 와도 자리를 잡지 않는다 — 놓을 곳이 없다."""
-
-    def test_duplicate_start_does_not_take_seat(self) -> None:
+    def _start(self, session_id: int, input_source: str) -> mock.Mock:
         import exercise_pb2
         from app.grpc import exercise_servicer
-        state = self._session()
-        state.input_source = "device"
-        pool = mock.Mock()
-        pool.status.return_value = (0, 1)
-        pool.acquire.side_effect = AssertionError("좌표 세션이 자리를 다시 잡았다")
-        with mock.patch.object(exercise_servicer, "get_pool", return_value=pool):
-            exercise_servicer.ExerciseServicer().StartAnalysis(
-                exercise_pb2.AnalyzeRequest(exercise_id=1, session_id=state.session_id, persona="BEGINNER",
-                                            session_nonce=_NONCE), mock.Mock())
-        pool.acquire.assert_not_called()
-
-    def _start(self, session_id: int, input_source: str, pool) -> mock.Mock:
-        import exercise_pb2
-        from app.grpc import exercise_servicer
-        from app.grpc.session_state import get_registry
         get_registry().remove(session_id)
         self.addCleanup(get_registry().remove, session_id)
         ctx = mock.Mock()
         ctx.abort.side_effect = RuntimeError("abort")
-        with mock.patch.object(exercise_servicer, "get_pool", return_value=pool):
-            exercise_servicer.ExerciseServicer().StartAnalysis(
-                exercise_pb2.AnalyzeRequest(exercise_id=1, session_id=session_id, persona="BEGINNER",
-                                            session_nonce=_NONCE, input_source=input_source), ctx)
+        exercise_servicer.ExerciseServicer().StartAnalysis(
+            exercise_pb2.AnalyzeRequest(exercise_id=1, session_id=session_id, persona="BEGINNER",
+                                        session_nonce=_NONCE, input_source=input_source), ctx)
         return ctx
 
-    def test_declared_device_start_takes_no_seat_even_when_pool_is_full(self) -> None:
-        """앱이 좌표 입력을 밝히면 풀이 꽉 차 있어도 시작한다 — 좌표 세션은 서버 검출기를 안 쓴다."""
-        pool = mock.Mock()
-        pool.status.return_value = (2, 2)
-        pool.acquire.return_value = False
-        ctx = self._start(9101, "device", pool)
-        pool.acquire.assert_not_called()
-        ctx.abort.assert_not_called()
-        from app.grpc.session_state import get_registry
-        self.assertIsNotNone(get_registry().get(9101))
+    def test_start_is_never_refused_for_capacity(self) -> None:
+        for i, source in enumerate(("", "server", "device")):
+            with self.subTest(input_source=source):
+                ctx = self._start(9101 + i, source)
+                ctx.abort.assert_not_called()
+                self.assertIsNotNone(get_registry().get(9101 + i))
 
-    def test_undeclared_start_still_takes_seat_and_is_refused_when_full(self) -> None:
-        """밝히지 않은 세션(구버전 앱·사진 방식)은 예전처럼 자리를 잡고, 없으면 거절한다."""
-        for source in ("", "server"):
-            pool = mock.Mock()
-            pool.status.return_value = (2, 2)
-            pool.acquire.return_value = False
-            with self.assertRaises(RuntimeError):
-                self._start(9102, source, pool)
-            pool.acquire.assert_called_once_with(9102)
-
-    def test_runs_on_device(self) -> None:
-        from app.grpc.exercise_servicer import _runs_on_device
+    def test_duplicate_start_keeps_running_device_session(self) -> None:
         state = self._session()
-        self.assertFalse(_runs_on_device(state.session_id))
         state.input_source = "device"
-        self.assertTrue(_runs_on_device(state.session_id))
-        self.assertFalse(_runs_on_device(-1))
+        state.rep_count = 3
+        import exercise_pb2
+        from app.grpc import exercise_servicer
+        res = exercise_servicer.ExerciseServicer().StartAnalysis(
+            exercise_pb2.AnalyzeRequest(exercise_id=1, session_id=state.session_id, persona="BEGINNER",
+                                        session_nonce=_NONCE), mock.Mock())
+        self.assertTrue(res.success)
+        self.assertIs(get_registry().get(state.session_id), state)
+        self.assertEqual(state.rep_count, 3)
 
 
 if __name__ == "__main__":

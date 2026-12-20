@@ -104,7 +104,7 @@ def test_완료_통보가_세션의_판정을_그대로_넘긴다():
     """`_send_complete_analysis` 가 state.measurement_status 를 spring_client 로 전달한다."""
     state = _state(rep_count=0, rejected_count=0, accepted_frame_count=0, visibility_skip_count=0)
     with mock.patch.object(servicer_mod, "spring_client") as client, \
-            mock.patch("app.api.endpoints.pose.flush_pending_feedback"):
+            mock.patch("app.api.endpoints.frame_common.flush_pending_feedback"):
         servicer_mod._send_complete_analysis(state)
 
     kwargs = client.report_complete_analysis.call_args.kwargs
@@ -123,7 +123,7 @@ def test_완료_통보가_state_lock_안에서_상태를_읽는다():
 
     def run():
         with mock.patch.object(servicer_mod, "spring_client") as client, \
-                mock.patch("app.api.endpoints.pose.flush_pending_feedback"):
+                mock.patch("app.api.endpoints.frame_common.flush_pending_feedback"):
             servicer_mod._send_complete_analysis(state)
             sent.append(client.report_complete_analysis.call_args.kwargs)
         done.set()

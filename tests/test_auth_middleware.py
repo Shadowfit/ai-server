@@ -4,10 +4,10 @@
 검증 대상 미들웨어만 단독 앱에 부착하고 라우트 몇 개로 검증한다.
 
 B-4(2026-12) 이후 계약:
-  - `/api/v1/pose` 는 헤더를 보지 않는다 — 세션(session_id + session_nonce)으로 핸들러가 판정한다.
+  - `/api/v1/pose/frames` 는 헤더를 보지 않는다 — 세션(session_id + session_nonce)으로 핸들러가 판정한다.
     (그 판정은 test_session_nonce_ownership.py 가 고정한다)
   - 그 밖의 비공개 경로(`/api/v1/sync`·`/api/v1/diag/*`)는 `Bearer <INTERNAL_API_TOKEN>` 만 통과
-  - `POSE_ALLOW_STATELESS=true`(측정 rig) 이면 `/pose` 도 내부 토큰을 요구한다
+  - 걷어낸 사진 경로 `/api/v1/pose`(2026-12-20)는 «그 밖» 갈래라 내부 토큰 없이는 401 이다
   - 공개 경로·CORS preflight 는 통과
 """
 
@@ -28,7 +28,6 @@ OLD_PUBLIC_TOKEN = "test-ai-public-token"
 
 def _make_client() -> TestClient:
     settings.INTERNAL_API_TOKEN = INTERNAL_TOKEN
-    settings.POSE_ALLOW_STATELESS = False
 
     app = FastAPI()
     app.add_middleware(
@@ -63,56 +62,34 @@ def _make_client() -> TestClient:
     return TestClient(app)
 
 
-# ── /pose: 헤더가 아니라 세션이 지킨다 ─────────────────────────────────────────
-
-
-def test_pose_needs_no_bearer_header():
-    """앱 번들에 비밀이 없어야 한다 — 헤더 없이도 미들웨어는 통과시키고 판정은 핸들러(세션)가 한다."""
-    client = _make_client()
-    res = client.post("/api/v1/pose")
-    assert res.status_code == 200
-    assert res.json() == {"ok": True}
-
-
-def test_pose_ignores_old_public_token_header():
-    """옛 앱이 보내는 Authorization 헤더가 있어도 막지 않는다(호환). 맞든 틀리든 같다."""
-    client = _make_client()
-    for value in (f"Bearer {OLD_PUBLIC_TOKEN}", "Bearer wrong", "NotBearer x"):
-        res = client.post("/api/v1/pose", headers={"Authorization": value})
-        assert res.status_code == 200, value
-
-
-def test_pose_requires_internal_token_when_stateless_is_on():
-    """세션 없는 /pose(측정 rig 전용)를 켜면 대조할 nonce 가 없으므로 내부 토큰으로 연다."""
-    client = _make_client()
-    settings.POSE_ALLOW_STATELESS = True
-    try:
-        assert client.post("/api/v1/pose").status_code == 401
-        assert client.post("/api/v1/pose", headers={"Authorization": f"Bearer {OLD_PUBLIC_TOKEN}"}).status_code == 401
-        ok = client.post("/api/v1/pose", headers={"Authorization": f"Bearer {INTERNAL_TOKEN}"})
-        assert ok.status_code == 200
-    finally:
-        settings.POSE_ALLOW_STATELESS = False
-
-
-# ── 그 밖의 비공개 경로: 내부 토큰만 ─────────────────────────────────────────
+# ── /pose/frames: 헤더가 아니라 세션이 지킨다 ──────────────────────────────────
 
 
 def test_pose_frames_needs_no_bearer_header():
-    """앱의 좌표 경로도 세션으로 연다 — 처음엔 목록에서 빠져 실제 서버에서 전부 401 이었다(#266 E1 좌표 모드가 잡음)."""
+    """앱 번들에 비밀이 없어야 한다 — 헤더 없이도 미들웨어는 통과시키고 판정은 핸들러(세션)가 한다.
+    처음엔 목록에서 빠져 실제 서버에서 전부 401 이었다(#266 E1 좌표 모드가 잡음)."""
     client = _make_client()
     res = client.post("/api/v1/pose/frames")
     assert res.status_code == 200, res.text
+    assert res.json() == {"ok": True}
 
 
-def test_pose_frames_stays_session_gated_when_stateless_is_on():
-    """세션 없는 측정 모드는 사진 경로에만 있다 — 그 설정이 좌표 경로를 내부 토큰 뒤로 숨기면 안 된다."""
+def test_pose_frames_ignores_old_public_token_header():
+    """옛 앱이 보내는 Authorization 헤더가 있어도 막지 않는다(호환). 맞든 틀리든 같다."""
     client = _make_client()
-    settings.POSE_ALLOW_STATELESS = True
-    try:
-        assert client.post("/api/v1/pose/frames").status_code == 200
-    finally:
-        settings.POSE_ALLOW_STATELESS = False
+    for value in (f"Bearer {OLD_PUBLIC_TOKEN}", "Bearer wrong", "NotBearer x"):
+        res = client.post("/api/v1/pose/frames", headers={"Authorization": value})
+        assert res.status_code == 200, value
+
+
+def test_removed_photo_path_is_no_longer_session_gated():
+    """걷어낸 사진 경로(2026-12-20)는 세션 목록에서 빠졌다 — 남은 라우트가 있어도 내부 토큰 없이는 못 연다."""
+    client = _make_client()
+    assert client.post("/api/v1/pose").status_code == 401
+    assert client.post("/api/v1/pose", headers={"Authorization": f"Bearer {INTERNAL_TOKEN}"}).status_code == 200
+
+
+# ── 그 밖의 비공개 경로: 내부 토큰만 ─────────────────────────────────────────
 
 
 def test_other_paths_accept_internal_token():

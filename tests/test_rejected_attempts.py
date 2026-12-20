@@ -6,8 +6,8 @@
 무엇을 고정하나:
     1. 분석기가 미인정 시도를 인정 반복과 같은 식으로 채점하고(0~100, 깊은 반복보다 낮다) 가장 깊은 순간을 고른다.
     2. 미인정은 rep_count·pose_data 배치·completed_reps 를 건드리지 않는다.
-    3. POST /pose 응답에 rejected_count(늘)·rejected_reason(그 프레임만)이 실리고, 시도마다 Spring 전송이 한 번
-       세션 락 밖에서 나간다.
+    3. 프레임 응답(`POST /pose/frames`)에 rejected_count(늘)·REJECTED 사건(그 프레임만)이 실리고, 시도마다 Spring 전송이
+       한 번 세션 락 밖에서 나간다. (2026-12-20 사진 경로 `/pose` 삭제 때 좌표 경로로 옮겼다.)
     4. 재부착은 initial_rejected_count 에서 잇는다.
     5. spring_client.send_rejected_attempt 는 pose 배치와 같은 재시도 정책을 쓰고, 구버전 Spring(UNIMPLEMENTED)에도
        던지지 않는다.
@@ -26,17 +26,16 @@ import grpc
 import pytest
 
 import exercise_pb2
-from app.api.endpoints import pose as pose_endpoint
-from app.api.endpoints.pose import _landmarks_to_json
+from app.api.endpoints import frame_common
+from app.api.endpoints.frame_common import _landmarks_to_json
 from app.config import settings
 from app.core import squat_analyzer
 from app.core.angle_calculator import extract_angles
 from app.core.squat_analyzer import RejectedAttemptEvent, StreamingSquatAnalyzer
 from app.grpc import exercise_servicer, spring_client
 from app.grpc.session_state import PerRepFrame, SessionState, SessionStateRegistry, get_registry
-from app.models.pose import PoseRequest
 from tests.test_exercise_separation import _LUNGE_BOTTOM, _LUNGE_STAND, _cycle
-from tests.test_pose_response_contract import _BLANK_IMAGE, _fake_lease
+from tests import frames_driver
 from tests.test_spring_client_deadline import _FakeRpcError
 from tests.test_squat_analyzer import _frame
 
@@ -48,7 +47,7 @@ _REFERENCE = [extract_angles(_frame(k), "squat") for k in (175, 150, 120, 95, 85
 
 
 def _drive(state, knees):
-    """pose.py 의 호출 순서를 흉내 낸다 — 판정 → 버퍼에 넣기 → rep 이면 비우기. 미인정 요약과 rep 이벤트를 모은다.
+    """프레임 경로의 호출 순서를 흉내 낸다 — 판정 → 버퍼에 넣기 → rep 이면 비우기. 미인정 요약과 rep 이벤트를 모은다.
 
     knees 의 원소는 무릎각이거나 (무릎각, 체간 기울기) 쌍이다.
     """
@@ -169,32 +168,24 @@ def test_미인정_요약은_그_프레임에만_실린다():
     assert flags == [False] * 7 + [True, False, False]
 
 
-# ─── 3. POST /pose ────────────────────────────────────────────────────────────
+# ─── 3. 프레임 응답 (POST /pose/frames) ─────────────────────────────────────────
 
 
-def _run_pose(session_id, knees, *, on_rejected=None):
-    frames = iter(_frame(k) for k in knees)
-    clock = {"now": 0.0}
-    req = PoseRequest(image="", session_nonce="test-nonce", session_id=session_id, exercise_type="squat")
-    with mock.patch.object(pose_endpoint, "base64_to_image", lambda _: _BLANK_IMAGE), \
-            mock.patch.object(pose_endpoint, "lease_detector", _fake_lease(lambda _img: next(frames))), \
-            mock.patch.object(pose_endpoint, "accept_frame", lambda _s, _n: True), \
-            mock.patch.object(pose_endpoint.time, "monotonic", lambda: clock["now"]), \
-            mock.patch.object(pose_endpoint.spring_client, "report_pose_data_batch") as mock_pose, \
-            mock.patch.object(pose_endpoint.spring_client, "report_feedback_batch",
+def _run_frames(session_id, knees, *, on_rejected=None):
+    with mock.patch.object(frame_common.spring_client, "report_pose_data_batch") as mock_pose, \
+            mock.patch.object(frame_common.spring_client, "report_feedback_batch",
                               return_value=(spring_client.FeedbackBatchOutcome.OK, 1)), \
-            mock.patch.object(pose_endpoint.spring_client, "send_rejected_attempt",
+            mock.patch.object(frame_common.spring_client, "send_rejected_attempt",
                               side_effect=on_rejected, return_value=True) as mock_rejected:
-        responses = []
-        for i in range(len(knees)):
-            clock["now"] = 100.0 + i / 3
-            responses.append(pose_endpoint.detect_pose(req))
+        responses = frames_driver.replay(session_id, [_frame(k) for k in knees])
     return responses, mock_pose, mock_rejected
 
 
 def test_응답에_미인정_수와_사유가_실리고_시도마다_한_번_락_밖에서_전송된다():
     sid = 9401
-    state = get_registry().create(session_nonce="test-nonce", session_id=sid, exercise_id=1, reference_angles=_REFERENCE)
+    get_registry().remove(sid)
+    state = get_registry().create(session_nonce=frames_driver.NONCE, session_id=sid, exercise_id=1,
+                                  reference_angles=_REFERENCE)
     locked_during_send = []
 
     def on_rejected(**_kwargs):
@@ -202,22 +193,23 @@ def test_응답에_미인정_수와_사유가_실리고_시도마다_한_번_락
         return True
 
     try:
-        responses, mock_pose, mock_rejected = _run_pose(sid, _SHALLOW + _SHALLOW + _DEEP, on_rejected=on_rejected)
+        responses, mock_pose, mock_rejected = _run_frames(sid, _SHALLOW + _SHALLOW + _DEEP, on_rejected=on_rejected)
     finally:
         get_registry().remove(sid)
 
     assert all(r.success for r in responses)
-    reasons = [r.rejected_reason for r in responses]
-    first, second = [i for i, reason in enumerate(reasons) if reason]
-    assert (reasons[first], reasons[second]) == ("DEPTH_NOT_CONFIRMED", "DEPTH_NOT_CONFIRMED")
+    rejected_at = [i for i, r in enumerate(responses) if any(e.type == "REJECTED" for e in r.events)]
+    first, second = rejected_at
+    assert [e.reason for e in frames_driver.events(responses, "REJECTED")] == ["DEPTH_NOT_CONFIRMED"] * 2
     # rejected_count 는 모든 응답에 실린다 — 미인정이 난 프레임부터 1, 2
     counts = [r.rejected_count for r in responses]
     assert counts == [0] * first + [1] * (second - first) + [2] * (len(responses) - second)
-    # 안내 문구는 기존 message 그대로다
-    assert responses[first].message == "이번 동작에서 충분히 내려간 장면을 확인하지 못했어요."
+    # 안내 문구는 같은 프레임의 COACHING 사건으로 온다
+    assert [e.message for e in responses[first].events if e.type == "COACHING"] == [
+        "이번 동작에서 충분히 내려간 장면을 확인하지 못했어요."]
 
     # 미인정은 횟수·pose 배치·completed_reps 밖이다 — 인정 반복 1회만 그쪽으로 간다
-    assert sum(r.rep_completed for r in responses) == 1
+    assert len(frames_driver.events(responses, "REP_COMPLETED")) == 1
     assert responses[-1].rep_count == 1
     mock_pose.assert_called_once()
     assert len(state.completed_reps) == 1 and state.rep_count == 1
@@ -239,8 +231,8 @@ def test_시도_프레임이_없으면_끝_프레임으로_요약을_대신한�
     terminal = PerRepFrame(timestamp_sec=3.5, joint_coordinates="[]", angles=[1.0],
                            smoothed_knee_angle=171.0, torso_tilt_deg=None)
     event = RejectedAttemptEvent(attempt_number=2, reason="SPLIT_STANCE", sync_rate=33.3, deepest_frame=None)
-    with mock.patch.object(pose_endpoint.spring_client, "send_rejected_attempt") as send:
-        pose_endpoint._report_rejected_attempt(77, event, terminal)
+    with mock.patch.object(frame_common.spring_client, "send_rejected_attempt") as send:
+        frame_common._report_rejected_attempt(77, event, terminal)
     send.assert_called_once_with(
         session_id=77, attempt_number=2, reason="SPLIT_STANCE", sync_rate=33.3,
         min_knee_angle=171.0, torso_tilt_deg=0.0, timestamp_sec=3.5, joint_coordinates="[]",
@@ -255,10 +247,7 @@ _REFERENCE_POSES = [
 
 
 @pytest.fixture
-def servicer(monkeypatch):
-    monkeypatch.setattr(
-        exercise_servicer, "get_pool", lambda: Mock(acquire=lambda _: True, status=lambda: (0, 4))
-    )
+def servicer():
     created: list[int] = []
     yield exercise_servicer.ExerciseServicer(), created
     for sid in created:
