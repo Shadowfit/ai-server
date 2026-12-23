@@ -4,12 +4,12 @@
 #   bash ai-server/scripts/lock_requirements.sh
 # Dependabot 도 이 .in 을 읽고 .txt 를 다시 만든다(pip-compile 머리말을 알아본다).
 #
-fastapi==0.165.2
-uvicorn[standard]==0.56.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
 orjson==3.13.0
-pybase64==1.5.2
+pybase64==1.5.3
 
 # 🔴 mediapipe 는 0.10.21 이 «solutions API 가 있는 마지막 버전» 이다 — 0.10.30 부터 휠에
 # mediapipe/python/solutions/ 가 아예 없다(0.10.30·0.10.31·0.10.35 휠 목록으로 확인, 2026-09-15).
@@ -23,9 +23,9 @@ numpy<2
 
 dtaidistance==2.5.1
 
-python-multipart==0.0.34
+python-multipart==0.0.37
 
-grpcio>=1.85.4
+grpcio>=1.86.1
 # 생성기 버전 고정 — 커밋된 exercise_pb2*.py 는 이 버전의 protoc 로 만든 것이고, CI 가 재생성해서
 # 같은지 검사한다(ai-server-test.yml). 범위로 두면 러너마다 다른 산출물이 나와 검사가 거짓 실패한다.
 # 1.62.x 인 이유: protobuf==4.25.x 와 호환되는 마지막 계열(1.63+ 는 protobuf 5 를 요구, 1.83 은 7.35+).
@@ -38,4 +38,4 @@ httpx==0.29.0
 
 # 관측 스택이 AI 를 긁을 수 있게 (#151). 스냅샷(GET /frame-path)과 달리 이건 **시계열**이다 —
 # 이 이슈가 mysqld_exporter 를 들일 때 쓴 잣대를 AI 에도 같게 적용한 결과다.
-prometheus-client==0.26.0
+prometheus-client==0.27.0
