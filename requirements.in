@@ -9,7 +9,7 @@ uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
 orjson==3.13.0
-pybase64==1.5.3
+pybase64==1.5.4
 
 # 🔴 mediapipe 는 0.10.21 이 «solutions API 가 있는 마지막 버전» 이다 — 0.10.30 부터 휠에
 # mediapipe/python/solutions/ 가 아예 없다(0.10.30·0.10.31·0.10.35 휠 목록으로 확인, 2026-09-15).
