@@ -485,13 +485,13 @@ def _late_retry_tick(request, metadata, session_id: int, deadline: float) -> Non
 
 
 class PendingFeedbackEvent(NamedTuple):
-    """아직 Spring 에 확인받지 못한 피드백 사건 하나 — 분류기(미구현)가 만들어 버퍼에 쌓는다.
+    """아직 Spring 에 확인받지 못한 피드백 사건 하나 — `frame_common.finish_rep` 이 만들어 버퍼에 쌓는다.
 
     이름을 `exercise_pb2.FeedbackEvent` 와 다르게 둔 이유는 이게 **와이어 메시지가 아니라
     AI 쪽 버퍼 원소**이기 때문이다(docs/decisions/feedback-batch-retransmission.md 축 A-2).
     """
 
-    feedback_type: str  # 8종 중 하나 (KNEE_OUT 등) — 아직 분류기가 없어 값 집합은 미정
+    feedback_type: str  # 8종 중 하나 — 지금 만드는 것은 스쿼트의 BACK_BENT 뿐이다
     rep_number: int  # 1-based. 멱등키의 일부다(#193 ②)
     sync_rate_at_trigger: float = 0.0
     occurred_at: datetime | None = None  # None 이면 전송 시각으로 채운다(표시용, 멱등키 아님)
@@ -502,8 +502,7 @@ class FeedbackBatchOutcome(enum.Enum):
 
     이 함수는 재시도를 하지 않는다 — 실시간 프레임 경로 안에서 도는 호출이라 여기서 블로킹
     재시도(report_pose_data_batch 와 같은 방식)를 넣으면 그만큼 추론이 밀린다. 재시도는
-    호출자(분류기·버퍼, 아직 미구현)가 이 outcome 을 보고 다음 세트 경계에서 하기로 설계돼
-    있다(축 B-2, 미결정 — 사용자 confirm 전까지는 이 함수만 있고 아무도 안 부른다).
+    호출자(`frame_common.flush_pending_feedback`)가 이 outcome 을 보고 다음 rep 이 끝날 때 한다.
     """
 
     OK = "ok"
@@ -517,14 +516,11 @@ def report_feedback_batch(
 ) -> tuple[FeedbackBatchOutcome, int]:
     """자세 결함 판정 batch 를 Spring 에 보낸다 (`ReportFeedbackBatch`, #193).
 
-    🔴 **아직 아무도 안 부른다.** 분류 로직(어느 프레임에서 무슨 결함을 판정할지)이 없어서다
-    (docs/tasks/30-ai-remaining-work.md §1). 이 함수는 proto·Spring 수신부는 이미 있는데
-    AI 쪽 송신 호출 자체가 없던 그 절반만 채운다 — 분류기는 별도 작업이다.
+    `frame_common.flush_pending_feedback` 이 rep 이 끝날 때마다 부른다. 지금 보내는 유형은 스쿼트의 BACK_BENT 하나다.
 
     재시도가 없는 이유·«실패 판정 뒤 무엇을 할지» 는 {@link FeedbackBatchOutcome} 참고.
-    호출자는 반환된 outcome 으로 버퍼를 비울지/버릴지/유지할지 정한다 — 그 정책 자체
-    (A-2+B-2 채택 여부, 「그 외」 outcome 의 재시도 상한 등)는 여전히 미결정이다
-    (feedback-batch-retransmission.md 열린 질문 1·5).
+    호출자는 반환된 outcome 으로 버퍼를 비울지/버릴지/유지할지 정한다
+    (docs/decisions/feedback-batch-retransmission.md).
     """
     proto_events = []
     for e in events:
