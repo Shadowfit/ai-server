@@ -6,6 +6,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "ShadowFit AI Server"
     DEBUG: bool = True
 
+    # 로그 형식 — text(개발) | json(운영, docker-compose.prod.yml). app/observability/json_logging.py
+    LOG_FORMAT: str = "text"
+
     # MediaPipe 설정
     POSE_MODEL_COMPLEXITY: int = 1  # 0=lite, 1=full, 2=heavy
     POSE_MIN_DETECTION_CONFIDENCE: float = 0.5

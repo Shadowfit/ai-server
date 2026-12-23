@@ -17,6 +17,7 @@ from app.grpc.correlation import CorrelationHttpMiddleware, install_log_record_f
 from app.grpc.server import grpc_status, run_grpc_server, stop_grpc_server
 from app.middleware.auth import InternalAuthMiddleware
 from app.observability import frame_path, metrics
+from app.observability.json_logging import use_json_logs
 
 # basicConfig 보다 먼저 — 포맷의 %(cid)s 를 채울 속성을 LogRecord 에 주입하는 팩토리를 건다.
 # Spring 로그의 [cid|sessionId] 와 같은 id 라서 두 서비스 로그를 한 줄기로 이어 읽을 수 있다.
@@ -26,6 +27,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] [%(cid)s] %(name)s: %(message)s",
 )
+if settings.LOG_FORMAT == "json":
+    use_json_logs()
 logger = logging.getLogger(__name__)
 
 

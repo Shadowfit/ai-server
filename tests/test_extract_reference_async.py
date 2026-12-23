@@ -54,7 +54,7 @@ def test_missing_file_is_rejected_immediately(monkeypatch, tmp_path):
 
 
 def test_existing_file_is_accepted_before_extraction_finishes(monkeypatch, tmp_path):
-    pool = _fresh_pool(monkeypatch)
+    _fresh_pool(monkeypatch)
     video = tmp_path / "ref.mp4"
     video.write_bytes(b"\x00\x00\x00\x18ftypisom")
 
