@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import grpc
-from unittest.mock import patch
 
 import exercise_pb2
 from app.core.analyzer_registry import (

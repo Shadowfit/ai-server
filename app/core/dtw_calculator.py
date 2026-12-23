@@ -4,7 +4,6 @@ import math
 from collections.abc import Sequence
 
 import numpy as np
-from dtaidistance import dtw
 from numpy.lib.stride_tricks import sliding_window_view
 
 from app.config import settings

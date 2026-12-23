@@ -18,7 +18,6 @@ import time
 from unittest import mock
 
 import grpc
-import pytest
 from prometheus_client import REGISTRY
 
 from app.config import settings
