@@ -196,6 +196,29 @@ def _bottom_terms(seq_ref: np.ndarray, seq_user: np.ndarray) -> tuple[float, flo
             max(0.0, (hip_user - hip_ref) - _HIP_TOLERANCE_DEG))
 
 
+def _sync_terms(ref: np.ndarray, user: np.ndarray,
+                user_times: Sequence[float] | None) -> tuple[float, float, float]:
+    """합성 거리의 세 항(가중치 적용 뒤, 도) — (최저점 무릎, 최저점 고관절, 궤적). 합이 compute_sync_distance 다."""
+    traj = _trajectory_distance(ref, user, user_times)
+    knee, hip = _bottom_terms(ref, user)
+    return _W_KNEE * knee, _W_HIP * hip, _W_TRAJ * traj
+
+
+def knee_depth_is_main_gap(
+    seq_ref: list[list[float]],
+    seq_user: list[list[float]],
+    user_times: Sequence[float] | None = None,
+) -> bool:
+    """이 반복의 점수를 가장 많이 깎은 것이 «무릎을 덜 굽힘» 인가 — 운동 중 «조금 더 앉아보세요» 의 근거 (#256).
+
+    새 임계값을 두지 않는다. 이미 싱크로율에 들어가는 세 항 중 무릎 항이 가장 큰지만 본다. 무릎이 허용 오차(5°)
+    안이면 무릎 항이 0 이라 늘 False 다.
+    """
+    ref, user = _as_angle_arrays(seq_ref, seq_user)
+    knee, hip, traj = _sync_terms(ref, user, user_times)
+    return knee > 0.0 and knee >= max(hip, traj)
+
+
 def compute_sync_distance(seq_ref: list[list[float]], seq_user: list[list[float]],
                           user_times: Sequence[float] | None = None) -> float:
     """싱크로율에 들어가는 합성 거리(도) = 0.6·최저점 무릎 차 + 0.2·최저점 고관절 차 + 0.2·궤적 평균 차.
@@ -213,9 +236,8 @@ def compute_sync_distance(seq_ref: list[list[float]], seq_user: list[list[float]
     user_times: 사용자 프레임별 시각(초, 순증가). None 이면 ~3fps 등간격으로 본다.
     """
     ref, user = _as_angle_arrays(seq_ref, seq_user)
-    traj = _trajectory_distance(ref, user, user_times)
-    knee, hip = _bottom_terms(ref, user)
-    return float(_W_KNEE * knee + _W_HIP * hip + _W_TRAJ * traj)
+    knee, hip, traj = _sync_terms(ref, user, user_times)
+    return float(knee + hip + traj)
 
 
 def compute_sync_rate(

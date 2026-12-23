@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from app.core.angle_calculator import extract_angles
-from app.core.dtw_calculator import compute_sync_rate, resolve_sync_thresholds
+from app.core.dtw_calculator import compute_sync_rate, knee_depth_is_main_gap, resolve_sync_thresholds
 from app.core.squat_counter import DEPTH_MODE_THRESHOLDS, SquatCounter, SquatThresholds
 from app.models.pose import Landmark
 from app.models.video import SquatAnalysisResult, SquatFrameMetrics
@@ -133,11 +133,35 @@ def _sync_rate(state, frames, terminal_angles: list[float], terminal_mono: float
         return 0.
 
 
+def _should_go_deeper(state, terminal_angles: list[float], terminal_mono: float | None) -> bool:
+    """«양호» 를 못 받은 인정 반복에 «조금 더 앉아보세요» 를 말할지 (#256). 말하지 않는 두 경우:
+
+    - HALF 모드: 기준 궤적이 풀 깊이 하나뿐이라, 하프를 제대로 한 반복도 얕다고 나온다. 깊이 단계
+      (docs/decisions/recommendation-algorithm.md §11)가 단계별 기준을 가지면 이 조건을 뺀다.
+    - REHAB 페르소나: 깊이를 늘리는 것은 무릎 부담이 커지는 쪽이다. 시드 멘트도 «가능한 만큼만» 이라고 한다.
+      «Claude 선택(사용자 미확정)»
+    """
+    if getattr(state, "depth_mode", "FULL") != "FULL" or getattr(state, "persona", "") == "REHAB":
+        return False
+    if not state.reference_angles:
+        return False
+    try:
+        return knee_depth_is_main_gap(
+            state.reference_angles,
+            [f.angles for f in state.current_rep_frames] + [terminal_angles],
+            user_times=_rep_times(state, terminal_mono),
+        )
+    except (ValueError, IndexError, TypeError):
+        return False
+
+
 @dataclass
 class StreamingRepEvent:
     rep_number: int
     sync_rate: float
     feedback_message: str
+    # 세긴 했지만 얕았다 — 앱이 «조금 더 앉아보세요» 를 말한다(#256). 소비처는 pose_frames 의 REP_COMPLETED 사건.
+    go_deeper: bool = False
 
 
 @dataclass
@@ -266,4 +290,5 @@ class StreamingSquatAnalyzer:
             message = "자세 보정 필요"
         else:
             message = "즉시 자세 수정 필요"
-        return StreamingRepEvent(state.rep_count, score, message)
+        go_deeper = score < good and _should_go_deeper(state, terminal_angles, terminal_mono)
+        return StreamingRepEvent(state.rep_count, score, message, go_deeper)

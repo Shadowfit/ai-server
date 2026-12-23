@@ -216,6 +216,7 @@ def _process_batch(state, analyzer, req: PoseFramesRequest, now: float) -> _Batc
                 t_ms=t_ms, type="REP_COMPLETED", rep_count=state.rep_count,
                 sync_rate=rep_event.sync_rate if state.exercise_type != "lunge" else None,
                 message=rep_event.feedback_message,
+                go_deeper=getattr(rep_event, "go_deeper", False),  # 런지 사건에는 없는 필드다
             ))
             out.after_lock.append(("rep", _PendingRep(rep_event, snapshot)))
     return out

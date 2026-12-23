@@ -129,6 +129,8 @@ class FrameEvent(BaseModel):
     sync_rate: float | None = None
     reason: str | None = None
     message: str | None = None
+    # REP_COMPLETED 전용(스쿼트) — 세긴 했지만 얕았다. 앱이 «조금 더 앉아보세요» 를 덧붙인다(#256)
+    go_deeper: bool = False
 
 
 class PoseFramesResponse(BaseModel):

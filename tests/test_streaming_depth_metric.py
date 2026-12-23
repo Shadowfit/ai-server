@@ -168,12 +168,13 @@ class StreamingDepthMetricTests(unittest.TestCase):
         deepest_knee_angle · mean_torso_tilt 는 배치 경로에서 이름째 가져온 뒤 스트리밍에서는
         한 번도 읽히지 않았고, 그 상태로 결함 2건을 안고 있었다. 프레임별 값을 Spring 이 직접
         받으므로 rep 요약본은 필요 없다 — 같은 사실을 두 곳에 저장하지 않는다.
+        go_deeper(#256)는 저장용 요약이 아니라 운동 중 안내다 — /pose/frames 의 REP_COMPLETED 사건이 읽는다.
         """
         from app.core.squat_analyzer import StreamingRepEvent
 
         fields = set(StreamingRepEvent.__dataclass_fields__)
 
-        self.assertEqual(fields, {"rep_number", "sync_rate", "feedback_message"})
+        self.assertEqual(fields, {"rep_number", "sync_rate", "feedback_message", "go_deeper"})
 
     def test_per_rep_frame_carries_depth_metric(self) -> None:
         """PerRepFrame 이 깊이 지표를 실어야 콜백에서 프레임별로 꺼낼 수 있다."""
