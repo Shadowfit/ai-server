@@ -8,7 +8,7 @@
 # proto 를 고쳤으면 이 스크립트로 재생성해서 산출물을 같이 커밋한다 — CI 가 그걸 검사한다.
 #
 # ── 산출물이 왜 ai-server/ 루트인가 ──────────────────────────────────────────
-# 아래 protoc 호출이 `-I app/proto` 를 쓴다. 그러면 protoc 가 보는 파일 이름이
+# 아래 protoc 호출이 `-I ../proto` 를 쓴다. 그러면 protoc 가 보는 파일 이름이
 # `exercise.proto`(경로 없음)가 되고, 생성된 exercise_pb2_grpc.py 내부의 import 가
 # **bare** 로 나온다:
 #
