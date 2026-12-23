@@ -1,0 +1,29 @@
+"""횟수 정확도가 기준보다 나빠지면 막는다. 자료·측정은 `rep_accuracy.py`, 자료 설명은 `fixtures/rep_accuracy/README.md`."""
+import unittest
+
+from tests import rep_accuracy as ra
+
+_UPDATE = "cd ai-server && python -m tests.rep_accuracy --update"
+
+
+class RepAccuracyTest(unittest.TestCase):
+    def test_not_worse_than_baseline(self) -> None:
+        now, base = ra.measure(), ra.load_baseline()
+        self.assertEqual({c: set(r) for c, r in now.items()}, {c: set(r) for c, r in base.items()},
+                         f"영상 목록과 기준이 다르다 — 영상을 더했으면 기준을 다시 저장한다: {_UPDATE}")
+        for case, rate, before, after, verdict in ra.compare(now, base):
+            with self.subTest(clip=case.clip, fps=rate):
+                detail = f"{case.clip}({rate}): 정답 {case.truth}회, 기준 {before}회 → 지금 {after}회"
+                self.assertNotEqual(verdict, "나빠짐", f"횟수 정확도가 나빠졌다 — {detail}")
+                # 나아진 값을 저장하지 않으면 다음 변경이 그만큼 되돌려도 안 걸린다.
+                self.assertNotEqual(verdict, "나아짐", f"좋아졌다! 새 기준을 저장해 커밋한다 — {detail}. {_UPDATE}")
+
+    def test_verdict(self) -> None:
+        for truth, before, now, expected in ((5, 5, 5, "같음"), (5, 3, 4, "나아짐"), (5, 4, 3, "나빠짐"), (0, 0, 1, "나빠짐"),
+                                             (5, 4, 6, "나빠짐"), (5, 5, 6, "나빠짐")):
+            with self.subTest(truth=truth, before=before, now=now):
+                self.assertEqual(ra.verdict(truth, before, now), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

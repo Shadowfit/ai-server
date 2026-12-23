@@ -1,0 +1,11 @@
+clip,recording,supported,view,truth,notes
+normal_01,../../../../frontend/lib/motion/fixtures/squat_normal_01.json,yes,45deg,5,카운터 수정에 쓴 개발용 영상
+normal_02,../../../../frontend/lib/motion/fixtures/squat_normal_02.json,yes,45deg,5,카운터 수정에 쓴 개발용 영상
+shallow_01,../../../../frontend/lib/motion/fixtures/squat_shallow_01.json,yes,45deg,0,일부러 얕게 앉음 - 세면 안 된다
+side_01,../../../../frontend/lib/motion/fixtures/squat_side_01.json,yes,side,5,시작 정지 없음
+stock_02,stock_02.json.gz,yes,45deg,3,맨몸·최저 무릎각 101~107도로 깊이 기준 근처
+stock_04,stock_04.json.gz,yes,side,2,맨몸·하강 중 시작(전체 3회 중 셀 수 있는 것 2)
+stock_06,stock_06.json.gz,yes,45deg,4,바벨·뒤쪽 45도·하강 중 시작(전체 5회 중 4)
+stock_01,stock_01.json.gz,no,back,2,뒤에서 찍음·중간에 편집 컷
+stock_03,stock_03.json.gz,no,front,1,정면·오버헤드·앉은 채 시작
+stock_05,stock_05.json.gz,no,front,4,두 사람(뒤에 코치)
