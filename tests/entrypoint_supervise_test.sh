@@ -5,6 +5,8 @@
 #   1) 워커 하나를 SIGKILL → 그 워커만 새 PID 로 다시 뜨고, 나머지 워커 PID 는 그대로인가
 #   2) 같은 워커가 계속 죽으면(한도 초과) entrypoint 가 exit 1 로 끝나고 나머지 워커도 내리는가
 #   3) entrypoint 에 SIGTERM → 워커 전부 SIGTERM 받고 entrypoint 가 exit 0, 다시 띄우지 않는가
+#   4) 워커 여럿을 동시에 SIGKILL → 모두 다시 뜨는가 (#1237)
+#   5) 다시 띄우려고 기다리는 사이에 다른 워커가 죽어도 다시 뜨는가 (#1237)
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -98,6 +100,40 @@ terms=$(grep -c "^term " "$S/events")
 if [ "$terms" = 3 ]; then ok "워커 3개 모두 SIGTERM 을 받았다"; else fail "SIGTERM 받은 워커 수: $terms"; fi
 starts=$(grep -c "^start " "$S/events")
 if [ "$starts" = 3 ]; then ok "종료 중에 다시 띄우지 않았다"; else fail "기동 횟수가 3 이 아니다: $starts"; fi
+
+echo "4) 여러 워커가 한꺼번에 죽어도 모두 다시 띄운다 (#1237)"
+S="$WORK/s4"; mkdir -p "$S"
+run_entry "$S"
+if wait_until 5 all_up "$S"; then
+  p0=$(cat "$S/pid_8000"); p1=$(cat "$S/pid_8001"); p2=$(cat "$S/pid_8002")
+  kill -KILL "$p0" "$p1" "$p2"
+  if wait_until 8 '[ "$(cat "$S/pid_8000")" != "$p0" ] && [ "$(cat "$S/pid_8001")" != "$p1" ] && [ "$(cat "$S/pid_8002")" != "$p2" ]'; then
+    ok "동시에 죽인 셋이 모두 새 PID 로 다시 떴다"
+  else
+    fail "동시에 죽인 셋 중 다시 뜨지 않은 워커가 있다"
+  fi
+else
+  fail "워커 3개가 뜨지 않았다"
+fi
+kill -TERM "$E" 2>/dev/null; wait "$E" 2>/dev/null
+
+echo "5) 다시 띄우려고 기다리는 사이에 다른 워커가 죽어도 놓치지 않는다 (#1237)"
+S="$WORK/s5"; mkdir -p "$S"
+run_entry "$S" AI_WORKER_RESTART_DELAY_SECONDS=2
+if wait_until 5 all_up "$S"; then
+  p0=$(cat "$S/pid_8000"); p1=$(cat "$S/pid_8001")
+  kill -KILL "$p0"
+  wait_until 5 'grep -q "종료 status" "$S/entry.log"' # 여기서부터 2초를 기다리는 중이다
+  kill -KILL "$p1"
+  if wait_until 10 '[ "$(cat "$S/pid_8000")" != "$p0" ] && [ "$(cat "$S/pid_8001")" != "$p1" ]'; then
+    ok "기다리는 사이에 죽은 워커도 다시 떴다"
+  else
+    fail "기다리는 사이에 죽은 워커가 다시 뜨지 않았다"
+  fi
+else
+  fail "워커 3개가 뜨지 않았다"
+fi
+kill -TERM "$E" 2>/dev/null; wait "$E" 2>/dev/null
 
 echo
 echo "$passed passed, $failed failed"

@@ -12,6 +12,7 @@ def _no_late_complete_retry_by_default(monkeypatch):
     연결을 시도한다 — 시험 사이로 새는 비결정적 소음이다. 느린 재시도를 보는 시험(`test_complete_late_retry.py`)만 이 값을 올려 쓴다.
     """
     monkeypatch.setattr(settings, "COMPLETE_RETRY_WINDOW_SEC", 0)
+    monkeypatch.setattr(settings, "POSE_RETRY_WINDOW_SEC", 0)     # 회차 좌표의 늦은 재시도도 같은 이유로 끈다
 
 
 class _InlinePool:

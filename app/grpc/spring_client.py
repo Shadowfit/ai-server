@@ -19,6 +19,7 @@ import exercise_pb2
 import exercise_pb2_grpc
 from app.config import settings
 from app.grpc.correlation import correlation_metadata
+from app.grpc.pose_late_retry import PoseLateRetry
 from app.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,9 @@ def report_pose_data_batch(
     유니크 키로 멱등을 건다(docs/decisions/pose-batch-idempotency-implementation.md).
     재전송에도 created_at 이 같아야 하므로 그 값은 **AI 가 보내지 않고 Spring 이 세션 시작
     시각에서 가져온다** — 이 함수가 시각을 만들지 않는 것이 설계다.
+
+    3회를 다 써도 버리지 않고 `pose_line` 에 맡겨 늦게 다시 보낸다(app/grpc/pose_late_retry.py). 이미 밀린 묶음이 있는
+    세션이면 시도하지 않고 바로 그 뒤에 세운다 — 순서를 지키고, 끊긴 동안 회차마다 전송 스레드를 최대 19초씩 쥐지 않게.
     """
     request = exercise_pb2.PoseDataBatchRequest(
         session_id=session_id,
@@ -128,6 +132,10 @@ def report_pose_data_batch(
     # 메타데이터를 루프 밖에서 한 번만 만든다 — 안에서 만들면 매 attempt 마다 새 correlation id
     # 가 발급돼 같은 배치의 시도들이 서로 안 묶인다(report_complete_analysis 와 같은 이유).
     metadata = call_metadata()
+
+    if pose_line.is_parked(session_id):
+        _park_pose_batch(session_id, request, metadata)
+        return
 
     for attempt in range(1, _POSE_BATCH_MAX_ATTEMPTS + 1):
         try:
@@ -157,16 +165,14 @@ def report_pose_data_batch(
                 metrics.record_callback("SavePoseDataBatch", "rejected")
                 return
             if attempt == _POSE_BATCH_MAX_ATTEMPTS:
-                logger.error(
-                    "[AI → Spring] PoseData 배치 전송 실패 (session=%s, count=%d, %d회 시도): %s",
+                logger.warning(
+                    "[AI → Spring] PoseData 배치 즉시 재시도 소진 (session=%s, count=%d, %d회 시도): %s",
                     session_id,
                     len(pose_data_list),
                     attempt,
                     e.details(),
                 )
-                # 🔴 두 겹(Spring 재시도 + 이 재전송)이 다 소진됐다 = rep 하나가 사라진다 (#151).
-                #    지금까지 이 사건은 ERROR 로그 한 줄로만 남아 «얼마나 자주» 에 답이 없었다.
-                metrics.record_callback("SavePoseDataBatch", "exhausted")
+                _park_pose_batch(session_id, request, metadata)
                 return
             backoff = _POSE_BATCH_BACKOFF_SECONDS[attempt - 1]
             logger.warning(
@@ -178,6 +184,37 @@ def report_pose_data_batch(
             )
             metrics.record_callback("SavePoseDataBatch", "retried")
             time.sleep(backoff)
+
+
+def _park_pose_batch(session_id: int, request, metadata) -> None:
+    """묶음을 늦은 재시도에 맡긴다. 못 맡으면 여기서 유실이다."""
+    if pose_line.park(session_id, request, metadata):
+        metrics.record_callback("SavePoseDataBatch", "deferred")
+        return
+    logger.error("[AI → Spring] PoseData 배치 최종 실패 — 회차 기록이 유실된다 (session=%s)", session_id)
+    # 🔴 회차 하나가 사라지는 자리다 (#151). 늦은 재시도가 꺼져 있거나, 메모리 상한을 넘었거나, 타이머를 못 만들었다.
+    metrics.record_callback("SavePoseDataBatch", "exhausted")
+
+
+def _send_pose_once(request, metadata) -> str:
+    """늦은 재시도의 시도 한 번 — 대기 없이 결과만 돌려준다. "ok" · "rejected"(영구 실패) · "exhausted"(다음에 다시)."""
+    try:
+        get_stub().SavePoseDataBatch(request, metadata=metadata, timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS)
+    except grpc.RpcError as e:
+        if _is_retryable(e):
+            logger.warning(
+                "[AI → Spring] PoseData 배치 늦은 재시도 실패 (session=%s): %s", request.session_id, e.details())
+            return "exhausted"
+        logger.error(
+            "[AI → Spring] PoseData 배치 거절 (session=%s, code=%s) — 재시도하지 않는다: %s",
+            request.session_id, e.code(), e.details(),
+        )
+        metrics.record_callback("SavePoseDataBatch", "rejected")
+        return "rejected"
+    logger.info(
+        "[AI → Spring] PoseData 배치 늦게 전송 (session=%s, count=%d)", request.session_id, len(request.pose_data))
+    metrics.record_callback("SavePoseDataBatch", "recovered_late")
+    return "ok"
 
 
 # 구버전 Spring 이 SaveRejectedAttempt 를 몰라 UNIMPLEMENTED 로 답한 것을 이미 경고했는가 (2026-10-21).
@@ -482,6 +519,10 @@ def _late_retry_tick(request, metadata, session_id: int, deadline: float) -> Non
         metrics.record_callback("CompleteAnalysis", "exhausted")
     if not still_pending:
         metrics.late_retry_pending(-1)  # ok · rejected · 포기 · 예외 — 어느 쪽이든 이 건은 여기서 끝난다
+
+
+# 회차 좌표의 늦은 재시도 — 프로세스당 하나. `_start_timer` 는 부를 때 찾는다(시험이 바꿔 끼운다).
+pose_line = PoseLateRetry(_send_pose_once, lambda delay, fn, args: _start_timer(delay, fn, args))
 
 
 class PendingFeedbackEvent(NamedTuple):

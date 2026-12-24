@@ -10,7 +10,17 @@ RUN apt-get update && \
 # requirements.txt 는 requirements.in 을 정확한 버전 + 해시로 푼 고정본이다(§1-27, scripts/lock_requirements.sh).
 # --require-hashes: 해시가 없는 줄·다른 파일이 오면 설치를 멈춘다 — 같은 커밋이면 언제 구워도 같은 패키지가 들어간다.
 COPY ai-server/requirements.txt .
-RUN pip install --no-cache-dir --require-hashes -r requirements.txt
+# mediapipe 가 의존성으로 적었지만 우리가 쓰는 길(mp.solutions.pose)에서는 안 불리는 것을 뺀다.
+#   jax·jaxlib(와 그 하위 ml-dtypes·opt-einsum·scipy): mediapipe 의 생성형 AI 모델 변환 도구만 쓴다.
+#   opencv-contrib-python: opencv-python-headless 와 같은 cv2 폴더에 겹쳐 깔린다. headless 하나면 된다.
+# 고정 목록(requirements.txt)은 그대로 두고 설치할 때만 거른다. 목록에 모든 하위 의존성이 적혀 있어 --no-deps 로 빠지는 것은 없다.
+# 뺄 이름이 목록에서 사라지면(mediapipe 를 올리는 날) awk 가 실패해 빌드가 멈춘다.
+RUN awk -v drop="jax jaxlib ml-dtypes opt-einsum scipy opencv-contrib-python" \
+      'BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) d[a[i]] = 1 } \
+       /^[A-Za-z0-9]/ { split($0, p, "=="); skip = (p[1] in d); if (skip) hit++ } \
+       !skip { print } END { if (hit != n) exit 1 }' requirements.txt > /tmp/requirements.image.txt && \
+    pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.image.txt && \
+    rm /tmp/requirements.image.txt
 
 # 빌드 컨텍스트는 저장소 루트다(compose: context: . / dockerfile: ai-server/Dockerfile) —
 # gRPC 계약 proto/exercise.proto 가 backend 와 한 벌이라 서비스 폴더 밖에 있다.
@@ -33,4 +43,6 @@ RUN chmod +x /entrypoint.sh
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
 ENV HOME=/tmp
 USER 10001:10001
+# 위에서 뺀 패키지가 정말 필요 없는지 빌드에서 확인한다 — 서버는 mediapipe 를 첫 영상 추출 때에야 불러와서, 여기서 안 보면 운영에서 드러난다.
+RUN python -c "import numpy as np; from app.core.mediapipe_detector import mp; import app.core.video_processor; p = mp.solutions.pose.Pose(model_complexity=1); p.process(np.zeros((256, 256, 3), np.uint8)); p.close()"
 CMD ["/entrypoint.sh"]
