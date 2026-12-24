@@ -11,7 +11,7 @@ https://claude.ai/code/artifact/39023cdd-30e3-448a-881b-6aea11b03a44
 
 | Spring/Tomcat | FastAPI/Python 대응 | ai-server 현황 |
 |---|---|---|
-| Caffeine 로컬캐시 | `functools.lru_cache` / `cachetools` | **있음** — §2 |
+| Caffeine 로컬캐시 | `functools.lru_cache` / `cachetools` | **지금은 없음** — §2 |
 | tcpdump | 동일(OS 레벨, 프레임워크 무관) | 그대로 적용, §5 |
 | HikariCP connection pool | SQLAlchemy pool / `httpx.Limits` / gRPC channel pool | **해당 없음**(아웃바운드 DB·HTTP 클라이언트 자체가 없음), §3 |
 | Tomcat max-threads | uvicorn 워커 수 + starlette 내부 threadpool | **있음**, 단 "스레드"가 아니라 "프로세스" 축이 정답이었다 — §4 |
@@ -21,14 +21,14 @@ https://claude.ai/code/artifact/39023cdd-30e3-448a-881b-6aea11b03a44
 
 ## 2. 로컬 캐시
 
-`app/core/reference_store.py:16` — `@lru_cache(maxsize=1)`로 스쿼트 동기화 기준 데이터셋을
-프로세스 메모리에 올려둔다. Caffeine 같은 TTL/사이즈 정책이 필요해지면 `cachetools.TTLCache`가
+지금 쓰는 로컬 캐시는 없다. 기준 데이터셋을 `@lru_cache(maxsize=1)`로 올려 두던 `reference_store.py` 는
+쓰는 곳이 없어 2026-12-24 에 지웠다. 다시 필요하면 `functools.lru_cache` 로 충분하고, Caffeine 같은 TTL/사이즈 정책이 필요해지면 `cachetools.TTLCache`가
 대응품.
 
 ⚠️ ai-server는 워커를 **프로세스**로 쪼갠다(§4) — 같은 포트를 공유하는 스레드풀이 아니라
 워커마다 별도 프로세스·별도 포트(`entrypoint.sh`). 그 말은 `lru_cache`도 **워커마다 따로**
-채워진다는 뜻: 워커 A가 채운 캐시를 워커 B는 못 본다. 지금 캐시 대상(정적 참조 데이터셋,
-`maxsize=1`)은 어차피 전부 프로세스마다 다시 로드돼도 무해하지만, 세션별로 채워지는 캐시를
+채워진다는 뜻: 워커 A가 채운 캐시를 워커 B는 못 본다. 정적 데이터라면
+프로세스마다 다시 로드돼도 무해하지만, 세션별로 채워지는 캐시를
 나중에 추가한다면 이 분리를 감안해야 한다 — 프로세스 간 공유가 필요해지는 순간 로컬 캐시로는
 안 되고 Redis 같은 외부 캐시로 넘어간다(운동별 스타일 기준 캐싱 설계에서 이미 같은 결론:
 `docs/decisions/reference-style-and-caching.md`).
@@ -155,7 +155,7 @@ uvicorn으로 띄우는 순간 이미 Netty와 같은 이벤트루프 모델을 
 
 - `ai-server/entrypoint.sh` — 워커=프로세스, 포트 분리, `AI_WORKER_COUNT`
 - `nginx-ai/default.conf` — 워커별 정적 라우팅 map
-- `app/core/reference_store.py`, `app/grpc/server.py`, `app/core/mediapipe_detector.py`,
+- `app/grpc/server.py`, `app/core/mediapipe_detector.py`,
   `app/observability/frame_path.py`
 - `docs/decisions/per-process-ceiling-cause.md` — GIL 원인 규명 설계·결과
 - `docs/decisions/experiment-inventory.md` (AI 축 1번) — 정본 요약
