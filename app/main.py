@@ -154,6 +154,11 @@ from app.grpc.session_sender import get_session_sender as _get_session_sender
 
 metrics.bind_rep_send_queue(lambda: _get_session_sender().pending())
 
+# 회차 좌표의 늦은 재시도 대기 — Spring 이 끊긴 동안 메모리에 쌓이는 양.
+from app.grpc.spring_client import pose_line as _pose_line
+
+metrics.bind_pose_late_retry(_pose_line)
+
 # 프레임 경로 계측 (decisions/ai-receive-path-scaling.md §12). 기본은 꺼져 있다.
 #
 # 인증 미들웨어보다 **뒤에** add 한다 = 가장 바깥이다. 재려는 것이 «요청이 도착한 순간부터
