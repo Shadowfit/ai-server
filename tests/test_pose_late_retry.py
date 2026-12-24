@@ -106,7 +106,7 @@ def test_좌표가_끝내_안_가도_정한_시각에는_완료_통보를_내보
     assert _count("exhausted") == lost + 1 and rig.line.parked_bytes() == 0
 
 
-def test_완료_통보는_한_번만_나가고_보내다_터져도_줄이_멈추지_않는다(rig) -> None:
+def test_완료_통보가_계속_터지면_세_번에서_멈추고_세션을_남기지_않는다(rig) -> None:
     calls: list[int] = []
 
     def boom() -> None:
@@ -116,8 +116,9 @@ def test_완료_통보는_한_번만_나가고_보내다_터져도_줄이_멈추
     rig.park(1, 4)
     rig.line.hold(1, boom, 570)
     rig.alive = True
-    rig.fire()
-    assert calls == [1] and rig.line._sessions == {}
+    while rig.timers:
+        rig.fire()
+    assert calls == [1, 1, 1] and rig.line._sessions == {}
 
 
 def test_메모리_상한을_넘는_묶음은_맡지_않고_다른_세션의_것은_지킨다(rig) -> None:
@@ -152,3 +153,105 @@ def test_창이_0_이면_맡지도_미루지도_않는다(rig, monkeypatch) -> N
     assert rig.park(1, 4) is False
     rig.line.expect(1)
     assert rig.line.hold(1, lambda: None, 570) is False
+
+
+# ── PR #1257 리뷰에서 나온 것 ─────────────────────────────────────────────
+
+
+def test_시도마다_5초씩_걸려도_완료_통보는_기한에서_한_번의_시도_이상_늦지_않는다(rig, monkeypatch) -> None:
+    def slow(_request, _metadata) -> str:
+        rig.now += 5
+        return "exhausted"
+
+    monkeypatch.setattr(rig.line, "_send_once", slow)
+    sent_at: list[float] = []
+    start = rig.now
+    rig.park(1, 4)
+    rig.line.hold(1, lambda: sent_at.append(rig.now - start), 570)
+    while rig.timers:
+        rig.fire()
+    assert len(sent_at) == 1 and 570 <= sent_at[0] <= 575
+
+
+def test_좌표가_느리게_이어서_가는_중에도_기한이_되면_완료_통보를_내보낸다(rig, monkeypatch) -> None:
+    def slow_ok(request, _metadata) -> str:
+        rig.now += 5
+        rig.sent.append((1, request.pose_data[0].rep_number))
+        return "ok"
+
+    monkeypatch.setattr(rig.line, "_send_once", slow_ok)
+    for rep in range(1, 7):
+        rig.park(1, rep)
+    rig.line.hold(1, lambda: rig.sent.append((1, "완료")), 40)
+    rig.fire()          # 30초에 시작 → 두 묶음 뒤 40초
+    assert rig.sent[:4] == [(1, 1), (1, 2), (1, "완료"), (1, 3)]
+
+
+def test_창이_지난_묶음은_보내지_않고_유실로_센다(rig, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "POSE_RETRY_WINDOW_SEC", 31)
+    rig.park(1, 4)
+    rig.alive = True
+    lost = _count("exhausted")
+    rig.now += 32       # 타이머가 늦게 울렸다
+    rig.fire()
+    assert rig.sent == [] and _count("exhausted") == lost + 1
+    assert rig.line.parked_bytes() == 0 and rig.line._sessions == {}
+
+
+def test_완료_통보를_내보내다_실패하면_다음_타이머에_다시_내보낸다(rig) -> None:
+    calls: list[int] = []
+
+    def flaky() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+
+    rig.park(1, 4)
+    rig.line.hold(1, flaky, 570)
+    rig.alive = True
+    rig.fire()
+    assert calls == [1] and len(rig.timers) == 1
+    rig.fire()
+    assert calls == [1, 1] and rig.timers == [] and rig.line._sessions == {}
+
+
+def test_전송_큐에_못_세우면_대기_수를_남기지_않고_다음_제출은_다시_돈다(monkeypatch) -> None:
+    from app.api.endpoints import frame_common
+    from app.grpc import session_sender
+
+    class _BrokenOnce:
+        broken = True
+
+        def submit(self, fn, *args) -> None:
+            if self.broken:
+                self.broken = False
+                raise RuntimeError("can't start new thread")
+            fn(*args)
+
+    q = session_sender.SessionSendQueue(_BrokenOnce())
+    session_sender.set_session_sender(q)
+    sent: list[int] = []
+    monkeypatch.setattr(frame_common.spring_client, "report_pose_data_batch", lambda sid, _d: sent.append(sid))
+    with pytest.raises(RuntimeError):
+        frame_common._send_pose_batch_later(77, [])
+    assert q.pending(77) == 0 and q.wait_idle(77, 0)
+    assert 77 not in frame_common.pose_line._sessions
+    frame_common._send_pose_batch_later(77, [])
+    assert sent == [77] and 77 not in frame_common.pose_line._sessions
+
+
+def test_완료_통보의_늦은_재시도를_꺼도_좌표가_먼저_간다(monkeypatch) -> None:
+    from unittest import mock
+
+    from app.grpc import exercise_servicer
+    from app.grpc.session_state import SessionState
+
+    monkeypatch.setattr(settings, "COMPLETE_RETRY_WINDOW_SEC", 0)
+    monkeypatch.setattr(settings, "POSE_RETRY_WINDOW_SEC", 600)
+    monkeypatch.setattr(settings, "POSE_RETRY_INTERVAL_SEC", 30)
+    state = SessionState(session_id=78, exercise_id=1, exercise_type="squat")
+    with mock.patch.object(exercise_servicer.pose_line, "hold", return_value=True) as hold, \
+            mock.patch.object(exercise_servicer.spring_client, "report_complete_analysis") as report:
+        exercise_servicer._send_complete_analysis(state)
+    assert hold.call_args.kwargs["max_wait"] == 570
+    report.assert_not_called()

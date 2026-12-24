@@ -9,7 +9,8 @@
 1. **세션 안 순서** — 한 회차가 밀리면 그 세션의 다음 회차도 시도하지 않고 뒤에 선다. 되는 순간 앞에서부터 이어서 보낸다.
 2. **다른 세션을 막지 않는다** — 기다리는 동안 전송 풀·완료 풀의 스레드를 쥐지 않는다. 세션마다 타이머 하나가 이어 간다.
 3. **메모리 상한** — 프로세스 전체 바이트 상한(POSE_RETRY_MAX_BYTES)을 넘으면 새 묶음을 받지 않는다(예전처럼 유실로 센다).
-4. **완료 통보는 잃지 않는다** — 좌표가 끝내 안 가도 정한 시각이 되면 맡아 둔 완료 통보를 내보낸다.
+4. **완료 통보는 잃지 않는다** — 좌표가 끝내 안 가도 정한 시각이 되면 맡아 둔 완료 통보를 내보낸다. 그 순간 좌표를 보내는
+   중이면 그 시도 하나(최대 BACKEND_GRPC_TIMEOUT_SECONDS)가 끝난 뒤다.
 
 AI 프로세스가 죽으면 여기 있는 것은 사라진다(메모리). 디스크 보관은 하지 않았다 — 같은 문서.
 """
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 _RPC = "SavePoseDataBatch"
 
+# 맡아 둔 완료 통보를 풀에 넘기다 실패하면(스레드를 못 만들 때) 다음 타이머에 다시 넘긴다. 이 횟수까지만.
+# Claude 선택(사용자 미확정): 3번 — 즉시 재시도 횟수와 맞췄고 잰 값은 아니다.
+_HANDOVER_MAX_ATTEMPTS = 3
+
 
 @dataclass
 class _Batch:
@@ -39,11 +44,22 @@ class _Batch:
     deadline: float
 
 
+@dataclass(eq=False)
+class _Held:
+    send: Callable[[], None]
+    until: float  # 좌표가 남았어도 더는 안 기다릴 시각
+    attempts: int = 0
+    not_before: float = 0.0  # 넘기다 실패했으면 이 시각 전에는 다시 넘기지 않는다
+
+    def due(self, now: float, done: bool) -> bool:
+        return now >= self.not_before and (done or now >= self.until)
+
+
 @dataclass
 class _Session:
     queued: int = 0  # 전송 큐에 서 있거나 지금 보내는 중인 묶음 수
     parked: deque[_Batch] = field(default_factory=deque)
-    held: list[tuple[Callable[[], None], float]] = field(default_factory=list)  # (완료 통보 보내기, 더는 안 기다릴 시각)
+    held: list[_Held] = field(default_factory=list)  # 맡아 둔 완료 통보
     timer_on: bool = False  # 타이머가 걸려 있거나 지금 돌고 있다 — 세션당 하나만 둔다
 
     def waiting(self) -> bool:
@@ -73,7 +89,7 @@ class PoseLateRetry:
             s = self._sessions[session_id]
             s.queued -= 1
             ready = self._take_ready(session_id, s)
-        self._run(ready)
+        self._run(session_id, ready)
 
     def is_parked(self, session_id: int) -> bool:
         """이 세션에 밀린 묶음이 있는가 — 있으면 새 묶음도 시도하지 말고 뒤에 세운다."""
@@ -118,9 +134,11 @@ class PoseLateRetry:
             s = self._sessions.get(session_id)
             if s is None or not s.waiting():
                 return False
+            held = _Held(send, time.monotonic() + max_wait)
+            s.held.append(held)
             if not self._arm(session_id, s):
+                s.held.remove(held)
                 return False
-            s.held.append((send, time.monotonic() + max_wait))
         return True
 
     # ── 지표 ─────────────────────────────────────────────────────────────
@@ -136,34 +154,49 @@ class PoseLateRetry:
     # ── 안쪽 ─────────────────────────────────────────────────────────────
 
     def _arm(self, session_id: int, s: _Session) -> bool:
-        """락을 쥔 채 부른다. 이미 타이머가 있으면 그대로 둔다."""
+        """락을 쥔 채 부른다. 이미 타이머가 있으면 그대로 둔다. 완료 통보의 기한이 간격보다 가까우면 그때 울린다."""
         if s.timer_on:
             return True
+        now = time.monotonic()
+        delay = min([settings.POSE_RETRY_INTERVAL_SEC, *(h.until - now for h in s.held if h.until > now)])
         try:
-            self._start_timer(settings.POSE_RETRY_INTERVAL_SEC, self._tick, (session_id,))
+            self._start_timer(delay, self._tick, (session_id,))
         except Exception:
             logger.exception("[AI → Spring] 좌표 재시도 타이머를 만들지 못했다 (session=%s)", session_id)
             return False
         s.timer_on = True
         return True
 
-    def _take_ready(self, session_id: int, s: _Session, force: bool = False) -> list[Callable[[], None]]:
+    def _take_ready(self, session_id: int, s: _Session, force: bool = False) -> list[_Held]:
         """락을 쥔 채 부른다. 지금 내보낼 완료 통보를 꺼내고, 남은 일이 없으면 세션을 지운다."""
         now = time.monotonic()
         done = force or not s.waiting()
-        ready = [send for send, until in s.held if done or now >= until]
-        s.held = [] if done else [(send, until) for send, until in s.held if now < until]
+        ready = [h for h in s.held if force or h.due(now, done)]
+        s.held = [h for h in s.held if h not in ready]
         if not s.waiting() and not s.held and not s.timer_on:
             self._sessions.pop(session_id, None)
         return ready
 
-    @staticmethod
-    def _run(sends: list[Callable[[], None]]) -> None:
-        for send in sends:
+    def _run(self, session_id: int, ready: list[_Held]) -> None:
+        """락 밖에서 부른다. 넘기지 못한 완료 통보는 다시 맡아 다음 타이머에 넘긴다."""
+        for h in ready:
             try:
-                send()
+                h.send()
+                continue
             except Exception:
-                logger.exception("[AI → Spring] 맡아 둔 완료 통보를 내보내지 못했다")
+                logger.exception("[AI → Spring] 맡아 둔 완료 통보를 내보내지 못했다 (session=%s)", session_id)
+            h.attempts += 1
+            h.not_before = time.monotonic() + settings.POSE_RETRY_INTERVAL_SEC
+            with self._lock:
+                s = self._sessions.setdefault(session_id, _Session())
+                s.held.append(h)
+                if h.attempts < _HANDOVER_MAX_ATTEMPTS and self._arm(session_id, s):
+                    continue
+                s.held.remove(h)
+                if not s.waiting() and not s.held and not s.timer_on:
+                    self._sessions.pop(session_id, None)
+            logger.error("[AI → Spring] 완료 통보를 내보내지 못해 결과가 유실된다 (session=%s)", session_id)
+            metrics.record_callback("CompleteAnalysis", "exhausted")
 
     def _tick(self, session_id: int) -> None:
         """타이머 스레드에서 돈다. 앞에서부터 보내고, 한 번 막히면 멈추고 다음 타이머를 건다."""
@@ -175,23 +208,25 @@ class PoseLateRetry:
             s = self._sessions[session_id]
             s.timer_on = False
             # 다음 시도가 창 안에 못 드는 묶음은 여기서 끝낸다.
-            next_at = time.monotonic() + settings.POSE_RETRY_INTERVAL_SEC
-            while s.parked and next_at >= s.parked[0].deadline:
-                self._drop_head(session_id, s, "늦은 재시도 창을 다 썼다")
+            self._drop_expired(session_id, s, time.monotonic() + settings.POSE_RETRY_INTERVAL_SEC)
             ready = self._take_ready(session_id, s)
             if (s.parked or s.held) and not self._arm(session_id, s):
                 while s.parked:
                     self._drop_head(session_id, s, "다음 타이머를 만들지 못했다")
                 ready += self._take_ready(session_id, s, force=True)
-        self._run(ready)
+        self._run(session_id, ready)
 
     def _drain(self, session_id: int) -> None:
         while True:
+            # 시도마다 먼저 기한을 본다 — 좌표가 느리게 이어서 가는 동안에도 완료 통보가 기한을 넘기지 않게.
             with self._lock:
                 s = self._sessions[session_id]
-                if not s.parked:
-                    return
-                head = s.parked[0]
+                self._drop_expired(session_id, s, time.monotonic())
+                ready = self._take_ready(session_id, s)
+                head = s.parked[0] if s.parked else None
+            self._run(session_id, ready)
+            if head is None:
+                return
             outcome = self._send_once(head.request, head.metadata)  # 락 밖 — 최대 데드라인만큼 걸린다
             if outcome == "exhausted":
                 metrics.record_callback(_RPC, "retried")
@@ -199,6 +234,11 @@ class PoseLateRetry:
             with self._lock:
                 s.parked.popleft()  # 꺼내는 곳은 이 타이머뿐이라 맨 앞은 여전히 head 다
                 self._bytes -= head.size
+
+    def _drop_expired(self, session_id: int, s: _Session, at: float) -> None:
+        """락을 쥔 채 부른다. `at` 시각에 창이 끝나 있을 묶음을 버린다."""
+        while s.parked and at >= s.parked[0].deadline:
+            self._drop_head(session_id, s, "늦은 재시도 창을 다 썼다")
 
     def _drop_head(self, session_id: int, s: _Session, why: str) -> None:
         self._bytes -= s.parked.popleft().size

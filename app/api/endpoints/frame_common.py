@@ -80,7 +80,11 @@ def _send_pose_batch_later(session_id: int, pose_data_list: list) -> None:
             pose_line.settle(session_id)
 
     pose_line.expect(session_id)
-    _send_later(session_id, job)
+    try:
+        _send_later(session_id, job)
+    except Exception:
+        pose_line.settle(session_id)  # 줄에 못 섰다 — job 이 돌지 않으므로 여기서 한 번만 닫는다
+        raise
 
 
 def _report_rejected_attempt(session_id: int, attempt, terminal_frame: PerRepFrame) -> None:

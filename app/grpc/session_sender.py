@@ -37,13 +37,17 @@ class SessionSendQueue:
 
     def __init__(self, pool: _Pool) -> None:
         self._pool = pool
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # submit 이 쥔 채 풀에 넘긴다 — 그 자리에서 도는 시험용 풀이 다시 들어온다
         self._queues: dict[int, deque[tuple[Callable[..., None], tuple]]] = {}
         # 세션 큐가 비면 set 되는 신호. 큐가 있는 동안만 들고 있다.
         self._idle: dict[int, threading.Event] = {}
 
     def submit(self, session_id: int, fn: Callable[..., None], *args) -> None:
-        """작업을 그 세션 줄 끝에 세운다. 절대 기다리지 않는다 — 호출자는 프레임 요청 스레드다."""
+        """작업을 그 세션 줄 끝에 세운다. 절대 기다리지 않는다 — 호출자는 프레임 요청 스레드다.
+
+        풀에 넘기지 못하면(첫 스레드를 못 만들 때) 줄을 지우고 예외를 올린다 — 이 작업은 돌지 않는다. 줄을 남겨 두면 그 세션의
+        다음 작업들이 아무도 안 도는 줄 뒤에 계속 쌓인다. 락을 쥔 채 넘기는 것은 그 사이 다른 작업이 뒤에 서지 못하게 하려는 것이다.
+        """
         with self._lock:
             q = self._queues.get(session_id)
             if q is not None:
@@ -52,7 +56,12 @@ class SessionSendQueue:
                 return
             self._queues[session_id] = deque([(fn, args)])
             self._idle[session_id] = threading.Event()
-        self._pool.submit(self._run_next, session_id)
+            try:
+                self._pool.submit(self._run_next, session_id)
+            except Exception:
+                del self._queues[session_id]
+                self._idle.pop(session_id).set()
+                raise
 
     def wait_idle(self, session_id: int, timeout: float) -> bool:
         """그 세션 줄이 다 돌 때까지 기다린다. 줄이 없으면 바로 True. 시간 안에 못 비우면 False."""
