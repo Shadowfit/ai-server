@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from app.core.pose_filter import LiveTargetContinuity
 from app.grpc import spring_client
 from app.core.lunge_analyzer import LungeState
+from app.core.angle_cycle_analyzer import AngleCycleState
 from app.core.squat_counter import SquatCounter
 from app.models.pose import Landmark
 from app.utils.constants import DEFAULT_SYNC_GOOD, DEFAULT_SYNC_WARN
@@ -167,6 +168,7 @@ class SessionState:
     pending_rejected_attempt: RejectedAttemptEvent | None = None
     lunge_state: LungeState | None = None
     squat_counter: SquatCounter | None = None
+    cycle_state: AngleCycleState | None = None
     rep_state: str = "waiting_for_standing"
     frame_index: int = 0
     previous_smoothed_knee: float | None = None

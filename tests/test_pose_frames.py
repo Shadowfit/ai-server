@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from app.api.endpoints import frame_common
 from app.api.endpoints import pose_frames
-from app.core.analyzer_registry import get_analyzer
+from app.core.analyzer_registry import get_rule
 from app.grpc.session_state import SessionState, get_registry
 from app.models.pose import Landmark, PoseFramesRequest, PoseSkipReason
 
@@ -106,7 +106,7 @@ class EquivalenceTest(_Base):
         """분석기를 촬영 시각 그대로 직접 부른다 — 좌표 경로가 흉내 내야 할 기준."""
         state = SessionState(session_id=1, exercise_id=1)
         state.exercise_type = exercise
-        analyzer = get_analyzer(exercise)
+        analyzer = get_rule(exercise).analyzer
         for f in rec["frames"]:
             lms = [Landmark(index=i, x=x, y=y, z=z, visibility=v) for i, (x, y, z, v) in enumerate(f["lm"])]
             analyzer.process_frame(state, lms, timestamp_sec=round(f["t"], 3), image_aspect_ratio=rec["aspect"])

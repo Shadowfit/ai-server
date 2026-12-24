@@ -15,9 +15,9 @@ import grpc
 
 import exercise_pb2
 from app.core.analyzer_registry import (
-    get_analyzer,
+    get_rule,
     resolve_exercise_type,
-    supported_exercise_ids,
+    supported_exercise_types,
 )
 from app.grpc.exercise_servicer import ExerciseServicer
 
@@ -64,11 +64,22 @@ def _assert_aborted(fn):
 
 def test_스쿼트는_분석기가_있다():
     assert resolve_exercise_type(SQUAT_ID) == "squat"
-    assert get_analyzer("squat") is not None
+    assert get_rule("squat") is not None
 
 
 def test_플랭크는_분석기가_없어_None():
     assert resolve_exercise_type(PLANK_ID) is None
+
+
+def test_종목_코드가_id_보다_먼저다():
+    """DB id 가 시드와 다르게 매겨져도 코드로 맞는 분석기를 찾는다."""
+    assert resolve_exercise_type(77, "SQUAT") == "squat"
+    assert resolve_exercise_type(SQUAT_ID, "LUNGE") == "lunge"
+
+
+def test_규칙이_없는_코드는_id_로_되돌아가지_않는다():
+    assert resolve_exercise_type(SQUAT_ID, "PLANK") is None
+    assert resolve_exercise_type(SQUAT_ID, "DEADLIFT") is None
 
 
 def test_매핑에_없는_id_는_None():
@@ -76,7 +87,7 @@ def test_매핑에_없는_id_는_None():
 
 
 def test_지원_목록에_스쿼트와_런지가_들어_있다():
-    assert supported_exercise_ids() == [SQUAT_ID, 2]
+    assert supported_exercise_types() == ["lunge", "squat"]
 
 
 def test_각도_정의만_있는_종목은_통과하지_않는다():
@@ -86,8 +97,8 @@ def test_각도_정의만_있는_종목은_통과하지_않는다():
     rep 카운팅은 무릎 각도를 하드코딩해 세므로, 각도 정의가 있다고 통과시키면
     데드리프트가 무릎으로 rep 을 세는 조용한 오류가 다시 생긴다.
     """
-    assert get_analyzer("deadlift") is None
-    assert get_analyzer("pullup") is None
+    assert get_rule("deadlift") is None
+    assert get_rule("pullup") is None
 
 
 # ─── StartAnalysis — abort 로 거절 ──────────────────────────────────────────────
@@ -150,4 +161,4 @@ def test_ReattachAnalysis_는_미지원_종목을_success_False_로_거절한다
 
 def test_forward_lunge_is_registered():
     assert resolve_exercise_type(2) == "lunge"
-    assert get_analyzer("lunge") is not None
+    assert get_rule("lunge") is not None
