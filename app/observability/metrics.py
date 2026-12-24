@@ -20,6 +20,7 @@ AI → Spring 콜백은 **두 겹의 재시도** 중 바깥 겹이다(안쪽은 
     retried   다시 던졌다 (횟수만큼 오른다)
     rejected  영구 실패라 안 던졌다 (NOT_FOUND 등 — 세션이 사라진 뒤)
     exhausted 재시도 상한까지 갔는데 실패 ← 🔴 이 칸이 «유실» 이다
+    deferred · recovered_late  늦은 재시도로 넘어감 · 늦게 성공 (CompleteAnalysis #799, SavePoseDataBatch)
 
 ⚠️ **임계값은 여기서 정하지 않는다.** 「몇 건부터 나쁜가」는 `docs/decisions/slo-baseline.md`
 가 미확정으로 두고 있고, 근거 없는 숫자를 계측 코드에 박지 않는다. 이 모듈이 답하는 것은
@@ -102,6 +103,22 @@ def late_retry_pending(delta: int) -> None:
         complete_callback_late_pending.inc(delta)
     except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
         pass
+
+
+# 회차 좌표의 늦은 재시도 대기 (app/grpc/pose_late_retry.py). 바이트가 POSE_RETRY_MAX_BYTES 에 닿으면 새 회차부터 유실된다.
+pose_late_pending = Gauge(
+    "shadowfit_ai_pose_late_pending",
+    "늦은 재시도를 기다리는 SavePoseDataBatch 묶음(회차) 수",
+)
+pose_late_pending_bytes = Gauge(
+    "shadowfit_ai_pose_late_pending_bytes",
+    "늦은 재시도를 기다리는 SavePoseDataBatch 묶음의 직렬화 크기 합",
+)
+
+
+def bind_pose_late_retry(line) -> None:
+    pose_late_pending.set_function(line.parked_count)
+    pose_late_pending_bytes.set_function(line.parked_bytes)
 
 
 # CompleteAnalysis 콜백 풀 상태 (#614). 스레드 수는 상한이 있고 큐는 없다 — «쌓이고 있다» 는

@@ -21,6 +21,7 @@ from app.core.squat_analyzer import _torso_tilt_degrees
 from app.grpc import spring_client
 from app.grpc.correlation import wrap as correlation_wrap
 from app.grpc.session_sender import get_session_sender
+from app.grpc.spring_client import pose_line
 from app.grpc.session_state import PerRepFrame
 from app.models.pose import Landmark
 
@@ -66,6 +67,20 @@ def _send_later(session_id: int, fn, /, *args, **kwargs) -> None:
     """Spring 전송 하나를 그 세션 전송 큐 끝에 세운다(#676). 상관 ID 를 이어 붙인다 — 큐 스레드는 이 요청의 ContextVar 를
     물려받지 않아서, 안 감싸면 전송 로그가 그 rep 을 끝낸 요청과 안 이어진다."""
     get_session_sender().submit(session_id, correlation_wrap(lambda: fn(*args, **kwargs)))
+
+
+def _send_pose_batch_later(session_id: int, pose_data_list: list) -> None:
+    """회차 묶음을 전송 큐에 세우고, 아직 안 끝난 묶음이 있음을 `pose_line` 에 알린다 — 완료 통보가 앞지르지 않게."""
+    send = spring_client.report_pose_data_batch
+
+    def job() -> None:
+        try:
+            send(session_id, pose_data_list)
+        finally:
+            pose_line.settle(session_id)
+
+    pose_line.expect(session_id)
+    _send_later(session_id, job)
 
 
 def _report_rejected_attempt(session_id: int, attempt, terminal_frame: PerRepFrame) -> None:
@@ -198,7 +213,7 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None
     # 🔴 응답 뒤로 미룬다(#676). 이 함수가 끝나야 프레임 응답이 나가고, 그 응답이 앱의 «한 번!» 소리·음성을 부른다.
     #    예전에는 여기서 기다렸다 — 평소엔 수 ms 지만 재시도가 끝까지 가면 19초 동안 소리가 안 났다. 세션 안 순서와
     #    «완료 보고 전에 다 보냄» 은 전송 큐가 지킨다(app/grpc/session_sender.py). 재시도·멱등은 전송 함수가 그대로 가진다.
-    _send_later(state.session_id, spring_client.report_pose_data_batch, state.session_id, pose_data_list)
+    _send_pose_batch_later(state.session_id, pose_data_list)
 
     # BACK_BENT 감지 (#193·#228). 게이트는 이미 있는 3종 심각도를 그대로 쓴다 — "자세 양호"면
     # 애초에 유형을 안 만든다(새 임계값 0개). 🔄 2026-09-03 정정: 예전엔 여기서 joint_coordinates
