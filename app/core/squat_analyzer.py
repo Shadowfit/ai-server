@@ -139,7 +139,6 @@ def _should_go_deeper(state, terminal_angles: list[float], terminal_mono: float 
     - HALF 모드: 기준 궤적이 풀 깊이 하나뿐이라, 하프를 제대로 한 반복도 얕다고 나온다. 깊이 단계
       (docs/decisions/recommendation-algorithm.md §11)가 단계별 기준을 가지면 이 조건을 뺀다.
     - REHAB 페르소나: 깊이를 늘리는 것은 무릎 부담이 커지는 쪽이다. 시드 멘트도 «가능한 만큼만» 이라고 한다.
-      «Claude 선택(사용자 미확정)»
     """
     if getattr(state, "depth_mode", "FULL") != "FULL" or getattr(state, "persona", "") == "REHAB":
         return False
