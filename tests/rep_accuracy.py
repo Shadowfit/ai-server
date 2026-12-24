@@ -15,6 +15,7 @@ import csv
 import gzip
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,9 +24,10 @@ from unittest import mock
 from starlette.requests import Request
 
 from app.api.endpoints import frame_common, pose_frames
+from app.core.angle_calculator import extract_angles
 from app.grpc import session_sender
 from app.grpc.session_state import get_registry
-from app.models.pose import PoseFramesRequest
+from app.models.pose import DeviceFrame, PoseFramesRequest
 
 DATA = Path(__file__).resolve().parent / "fixtures" / "rep_accuracy"
 BASELINE = DATA / "baseline.json"
@@ -83,12 +85,24 @@ def _sample(frames: list[dict], rate: str) -> list[dict]:
     return out
 
 
-def count_reps(case: Case, rate: str) -> int:
+def frame_count(case: Case, rate: str) -> int:
+    return len(_sample(_recording(case.path)["frames"], rate))
+
+
+def reference_from(case: Case, seconds: float = 4.0) -> list[list[float]]:
+    """싱크로율 계산을 돌리기 위한 기준 궤적(frame_time.py). 기록 앞부분의 각도라 점수 자체에는 뜻이 없다."""
+    rec = _recording(case.path)
+    request = [{"t_ms": round(f["t"] * 1000), "lm": f["lm"]} for f in rec["frames"] if f["lm"] and f["t"] < seconds]
+    landmarks = [DeviceFrame(**f).landmarks() for f in request]
+    return [extract_angles(lm, "squat", rec["aspect"]) for lm in landmarks if lm]
+
+
+def count_reps(case: Case, rate: str, exercise: str = "squat", reference: Sequence[list[float]] = ()) -> int:
     rec = _recording(case.path)
     frames = [{"t_ms": round(f["t"] * 1000), "lm": f["lm"]} for f in _sample(rec["frames"], rate)]
     registry = get_registry()
     registry.remove(_SESSION_ID)
-    state = registry.create(session_id=_SESSION_ID, exercise_id=1, reference_angles=[], exercise_type="squat",
+    state = registry.create(session_id=_SESSION_ID, exercise_id=1, reference_angles=list(reference), exercise_type=exercise,
                             session_nonce=_NONCE)
     request = Request({"type": "http", "method": "POST", "path": "/api/v1/pose/frames", "headers": []})
     try:
