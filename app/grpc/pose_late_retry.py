@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 _RPC = "SavePoseDataBatch"
 
 # 맡아 둔 완료 통보를 풀에 넘기다 실패하면(스레드를 못 만들 때) 다음 타이머에 다시 넘긴다. 이 횟수까지만.
-# Claude 선택(사용자 미확정): 3번 — 즉시 재시도 횟수와 맞췄고 잰 값은 아니다.
+# 2026-12-25 사용자 확정: 3번 — 즉시 재시도 횟수와 맞췄고 잰 값은 아니다.
 _HANDOVER_MAX_ATTEMPTS = 3
 
 
