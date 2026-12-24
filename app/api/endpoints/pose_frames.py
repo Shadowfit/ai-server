@@ -74,6 +74,8 @@ def _session_not_found(session_id: int) -> PoseFramesResponse:
 class _PendingRep:
     rep_event: object
     frames: list[PerRepFrame]
+    # 앱에 나갈 REP_COMPLETED 사건 — 자세 결함 유형은 락 밖(finish_rep)에서 정해져 응답 직전에 채운다.
+    event: FrameEvent
 
 
 @dataclass
@@ -207,13 +209,14 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
             # 스냅샷 직후 버퍼를 비운다 — 묶음의 다음 프레임은 다음 rep 의 것이다.
             snapshot = list(state.current_rep_frames)
             state.current_rep_frames.clear()
-            out.events.append(FrameEvent(
+            completed = FrameEvent(
                 t_ms=t_ms, type="REP_COMPLETED", rep_count=state.rep_count,
                 sync_rate=rep_event.sync_rate if rule.scores_sync else None,
                 message=rep_event.feedback_message,
                 go_deeper=getattr(rep_event, "go_deeper", False),  # 횟수만 세는 종목의 사건에는 없는 필드다
-            ))
-            out.after_lock.append(("rep", _PendingRep(rep_event, snapshot)))
+            )
+            out.events.append(completed)
+            out.after_lock.append(("rep", _PendingRep(rep_event, snapshot, completed)))
     return out
 
 
@@ -268,7 +271,7 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
             _report_rejected_attempt(state.session_id, attempt, frame)
         else:
             pending = item[1]
-            finish_rep(state, pending.rep_event, pending.frames)
+            pending.event.feedback_type = finish_rep(state, pending.rep_event, pending.frames)
             if rule.scores_sync:
                 last_sync_rate = pending.rep_event.sync_rate
 

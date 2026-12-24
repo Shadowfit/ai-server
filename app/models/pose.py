@@ -131,6 +131,9 @@ class FrameEvent(BaseModel):
     message: str | None = None
     # REP_COMPLETED 전용(스쿼트) — 세긴 했지만 얕았다. 앱이 «조금 더 앉아보세요» 를 덧붙인다(#256)
     go_deeper: bool = False
+    # REP_COMPLETED 전용(스쿼트) — 이 회차의 자세 결함. Spring 에 보내는 유형과 같은 판정이다(frame_common.finish_rep).
+    # 앱이 횟수 뒤에 페르소나 문장을 덧붙인다
+    feedback_type: Literal["BACK_BENT"] | None = None
 
 
 class PoseFramesResponse(BaseModel):

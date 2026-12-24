@@ -65,12 +65,14 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
         self.assertFalse(is_final)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].feedback_type, "BACK_BENT")
+        # 같은 판정이 앱 응답에도 실린다 — 운동 중 음성·화면 안내의 재료다.
+        self.assertEqual([e.feedback_type for e in frames_driver.events(responses, "REP_COMPLETED")], ["BACK_BENT"])
 
     def test_기울기가_35도_밑이면_유형을_안_보낸다(self) -> None:
         _session(self, 9302)
         responses, mock_fb = self._run_rep(9302, torso_tilt=5.0)
 
-        self.assertTrue(frames_driver.events(responses, "REP_COMPLETED"))
+        self.assertEqual([e.feedback_type for e in frames_driver.events(responses, "REP_COMPLETED")], [None])
         mock_fb.assert_not_called()
 
     def test_얕은_동작은_카운트하지_않고_화면용_안내를_한번_보낸다(self) -> None:

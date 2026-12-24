@@ -12,6 +12,7 @@
 
 import logging
 import secrets
+from typing import Literal
 
 from pydantic_core import to_json
 
@@ -156,8 +157,10 @@ def _owns_session(state, presented: str | None) -> bool:
     return secrets.compare_digest(presented, expected)
 
 
-def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None:
+def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> Literal["BACK_BENT"] | None:
     """rep 완성 뒤처리 — Spring 전송·BACK_BENT·재전송·completed_reps. **세션 락 밖에서** 부른다.
+
+    이 회차에서 찾은 자세 결함 유형을 돌려준다(없으면 None). 호출부가 앱 응답에 싣는다 — 리포트와 운동 중 안내가 같은 판정을 쓴다.
 
     프레임 버퍼는 여기서 건드리지 않는다. 호출부가 스냅샷을 뜬 직후 이미 비웠고, 지금 버퍼에 있는 것은 다음 rep 의 프레임이다.
     """
@@ -206,6 +209,7 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None
     # 만들기 위해서"). 그런데 이 프레임을 만들 때 이미 감지된 원본 landmarks 객체가 있는데
     # 같은 요청 안에서 그걸 문자열로 만들었다가 도로 파싱하는 왕복이라, PerRepFrame에 필드
     # 하나(landmarks)를 얹어 그 왕복 자체를 없앴다.
+    feedback_type: Literal["BACK_BENT"] | None = None
     if get_rule(state.exercise_type).detects_bent_back and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:  # type: ignore[union-attr]
         tilts = []
         for f in rep_frames_snapshot:
@@ -214,9 +218,10 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None
             lm_by_index = {lm.index: lm for lm in f.landmarks}
             tilts.append(_torso_tilt_degrees(lm_by_index))
         if tilts and (sum(tilts) / len(tilts)) > _BACK_BENT_TILT_THRESHOLD:
+            feedback_type = "BACK_BENT"
             state.pending_feedback_events.append(
                 spring_client.PendingFeedbackEvent(
-                    feedback_type="BACK_BENT",
+                    feedback_type=feedback_type,
                     rep_number=rep_event.rep_number,
                     sync_rate_at_trigger=rep_event.sync_rate,
                 )
@@ -245,3 +250,4 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None
         rep_event.rep_number,
         rep_event.sync_rate,
     )
+    return feedback_type
