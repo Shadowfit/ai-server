@@ -604,7 +604,7 @@ def _send_complete_analysis(state) -> None:
 
     # 못 보낸 회차 좌표가 남아 있으면 완료 통보를 그 뒤로 미룬다. Spring 은 완료된 세션에 온 좌표를 버리고 리포트도 완료 순간의
     # 회차로 만들어서, 먼저 보내면 늦게 도착한 회차가 영영 빠진다(app/grpc/pose_late_retry.py). 이 스레드는 기다리지 않고 풀려난다.
-    # Claude 선택(사용자 미확정): 최대 COMPLETE_RETRY_WINDOW_SEC 에서 간격 하나를 뺀 만큼(기본 570초) 기다린다 — Spring 이 유휴 10분에
+    # 2026-12-25 사용자 확정: 최대 COMPLETE_RETRY_WINDOW_SEC 에서 간격 하나를 뺀 만큼(기본 570초) 기다린다 — Spring 이 유휴 10분에
     # 저장된 회차만으로 끝내기 전에 총 횟수라도 보내 보려는 값이다.
     held = pose_line.hold(
         state.session_id,

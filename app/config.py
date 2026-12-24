@@ -82,11 +82,11 @@ class Settings(BaseSettings):
     COMPLETE_RETRY_INTERVAL_SEC: int = Field(default=30, ge=1)
 
     # 회차 좌표(SavePoseDataBatch)의 늦은 재시도 — app/grpc/pose_late_retry.py, docs/decisions/complete-callback-late-retry.md.
-    # Claude 선택(사용자 미확정): 창·간격은 위 완료 통보와 같은 값이다. 창 600초는 Spring 유휴 타임아웃(10분)의 복사본 — 그 뒤에는 Spring 이
+    # 2026-12-25 사용자 확정: 창·간격은 위 완료 통보와 같은 값이다. 창 600초는 Spring 유휴 타임아웃(10분)의 복사본 — 그 뒤에는 Spring 이
     # 저장된 회차만으로 세션을 끝내고, 끝난 세션에 온 좌표는 버린다. 0 이면 늦은 재시도를 끈다(즉시 재시도 3회 뒤 버리던 예전 동작).
     POSE_RETRY_WINDOW_SEC: int = Field(default=600, ge=0)
     POSE_RETRY_INTERVAL_SEC: int = Field(default=30, ge=1)
-    # Claude 선택(사용자 미확정): 워커 프로세스당 64MiB. 회차 하나(45프레임)가 직렬화 크기로 약 173KB, 실제 메모리는 그 1.16배였다(2026-12-25
+    # 2026-12-25 사용자 확정: 워커 프로세스당 64MiB. 회차 하나(45프레임)가 직렬화 크기로 약 173KB, 실제 메모리는 그 1.16배였다(2026-12-25
     # 로컬 실측). 그러면 워커당 약 380회차이고, 워커 3개가 다 차도 약 220MiB 다. 운영에서 한도(AI_MEM_LIMIT)와 함께 다시 볼 것.
     POSE_RETRY_MAX_BYTES: int = Field(default=64 * 1024 * 1024, ge=0)
 
