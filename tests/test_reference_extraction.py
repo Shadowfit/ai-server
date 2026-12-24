@@ -15,13 +15,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 from types import SimpleNamespace
 from unittest import mock
 
 import cv2
 import numpy as np
-import orjson
 import pytest
 
 import exercise_pb2
@@ -155,7 +155,7 @@ def test_반복이_있으면_비율_표식을_단_좌표를_돌려준다(monkeyp
     poses = extract_reference_poses_from_video("/fake.mp4")
     assert poses
     assert poses[0].timestamp_sec == 0.0
-    marker = [item for item in orjson.loads(poses[0].joint_coordinates) if item["index"] == -1]
+    marker = [item for item in json.loads(poses[0].joint_coordinates) if item["index"] == -1]
     assert marker and marker[0]["image_aspect_ratio"] == 1.0
 
 

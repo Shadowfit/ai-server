@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-import orjson
+from pydantic_core import from_json
 
 import grpc
 from google.protobuf.timestamp_pb2 import Timestamp
@@ -48,7 +48,7 @@ def _parse_reference_poses(
         if not ref.joint_coordinates:
             continue
         try:
-            raw = orjson.loads(ref.joint_coordinates)
+            raw = from_json(ref.joint_coordinates, allow_inf_nan=False)
             # index=-1 표식 = 기준 영상의 너비/높이 (_landmarks_to_json). 2026-10-20 이전에 추출한 기준에는 없다 —
             # 그때는 보정 없이(1.0) 재고 경고를 남긴다. 관리자 화면에서 기준 영상을 다시 올리면 표식이 생긴다.
             aspect = next((float(item["image_aspect_ratio"]) for item in raw
@@ -68,7 +68,7 @@ def _parse_reference_poses(
                 if item.get("index", -1) >= 0
             ]
             sequences.append(extract_angles(landmarks, exercise_type, aspect))
-        except (orjson.JSONDecodeError, KeyError, ValueError) as e:
+        except (KeyError, ValueError) as e:
             logger.warning("reference 좌표 파싱 실패: %s", e)
             continue
     if missing_aspect:

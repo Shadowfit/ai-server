@@ -13,7 +13,7 @@
 import logging
 import secrets
 
-import orjson
+from pydantic_core import to_json
 
 import exercise_pb2
 from app.core.analyzer_registry import get_rule
@@ -53,7 +53,8 @@ def _landmarks_to_json(landmarks: list[Landmark], image_aspect_ratio: float | No
     if image_aspect_ratio is not None and image_aspect_ratio > 0:
         items.append({"index": -1, "x": 0.0, "y": 0.0, "z": 0.0, "visibility": 0.0,
                       "image_aspect_ratio": round(float(image_aspect_ratio), 4)})
-    return orjson.dumps(items).decode()
+    # NaN·무한대는 null 로 — JSON 에 없는 값이라 Spring·MySQL 이 못 읽는다.
+    return to_json(items, inf_nan_mode="null").decode()
 
 
 def _rejected_count(state) -> int:

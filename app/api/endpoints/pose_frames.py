@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Request
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse
 
 from app.api.endpoints.frame_common import (
     _landmarks_to_json,
@@ -42,7 +42,7 @@ from app.models.pose import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/pose", tags=["포즈 감지"], default_response_class=ORJSONResponse)
+router = APIRouter(prefix="/pose", tags=["포즈 감지"])
 
 # 촬영 간격 하한(§3) — 50fps 초과는 폰 카메라가 낼 수 없는 값이다.
 MIN_CAPTURE_GAP_MS = 20
@@ -225,7 +225,7 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
     # 본문 상한(§2) — 사진 경로의 20MB 상한은 이 경로에 안 맞는다. 10장이면 15KB 안쪽이다.
     length = request.headers.get("content-length")
     if length is not None and length.isdigit() and int(length) > FRAMES_BODY_LIMIT_BYTES:
-        return ORJSONResponse(status_code=413, content={"detail": "본문이 너무 큽니다"})
+        return JSONResponse(status_code=413, content={"detail": "본문이 너무 큽니다"})
 
     # 🔴 nonce 대조가 첫 줄이다 — 디코딩이 없으니 값싼 것부터 볼 것도 없이 바로 본다.
     state = get_registry().get(req.session_id)
