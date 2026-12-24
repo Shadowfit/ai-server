@@ -9,3 +9,13 @@ stock_06,stock_06.json.gz,yes,45deg,4,바벨·뒤쪽 45도·하강 중 시작(�
 stock_01,stock_01.json.gz,no,back,2,뒤에서 찍음·중간에 편집 컷
 stock_03,stock_03.json.gz,no,front,1,정면·오버헤드·앉은 채 시작
 stock_05,stock_05.json.gz,no,front,4,두 사람(뒤에 코치)
+stock_07,stock_07.json.gz,yes,45deg,2,맨몸·거의 선 자세에서 바로 내려감(첫 회도 셈 - 사용자 확정 2026-12-24)
+stock_08,stock_08.json.gz,yes,side,2,웨이트백·어두운 헬스장·하강 중에 시작(전체 3회 중 2)
+stock_09,stock_09.json.gz,yes,side,5,맨몸·첫 장면은 선 자세지만 바로 내려감·발이 화면 끝에 가까움
+stock_10,stock_10.json.gz,yes,side,3,맨몸·가로 영상·하강 중에 시작(전체 4회 중 3)
+stock_11,stock_11.json.gz,yes,45deg,5,맨몸·시작 1.4초 서 있음
+stock_12,stock_12.json.gz,yes,side,4,맨몸·가로 영상·역광·하강 중에 시작(전체 5회 중 4)
+stock_13,stock_13.json.gz,yes,45deg,2,맨몸·앉은 채 시작·마지막 시도 미완
+stock_14,stock_14.json.gz,yes,45deg,3,맨몸·3회 뒤 앉은 채 버티며 끝남
+stock_15,stock_15.json.gz,no,back,1,바벨·뒤에서 찍음·하강 중에 시작·마지막 시도 미완(전체 2회 중 1)
+stock_16,stock_16.json.gz,no,front,3,맨몸·정면·하강 중에 시작(전체 4회 중 3)
