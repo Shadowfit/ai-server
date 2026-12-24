@@ -4,7 +4,7 @@
 #   bash ai-server/scripts/lock_requirements.sh
 # Dependabot 도 이 .in 을 읽고 .txt 를 다시 만든다(pip-compile 머리말을 알아본다).
 #
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
