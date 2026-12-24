@@ -21,7 +21,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 import exercise_pb2
 import exercise_pb2_grpc
 from app.config import settings
-from app.core.analyzer_registry import resolve_exercise_type, supported_exercise_ids
+from app.core.analyzer_registry import get_rule, resolve_exercise_type, supported_exercise_types
 from app.core.angle_calculator import extract_angles
 from app.core.dtw_calculator import resolve_sync_thresholds
 from app.grpc import spring_client
@@ -40,8 +40,8 @@ def _parse_reference_poses(
     reference_poses, exercise_type: str
 ) -> list[list[float]]:
     """Spring이 보낸 reference PoseDataRequest 리스트 → 각도 시퀀스로 변환."""
-    if exercise_type == "lunge":
-        return []  # Count-only: no validated lunge reference scorer yet.
+    if not get_rule(exercise_type).scores_sync:
+        return []  # 횟수만 세는 종목 — 비교할 점수가 없다.
     sequences: list[list[float]] = []
     missing_aspect = 0
     for ref in reference_poses:
@@ -127,17 +127,18 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         # 예전에는 exercise_type = "squat" 이 못박혀 있었다. 그러면 런지로 세션을 시작해도
         # 스쿼트 분석기가 돌아 **조용히 틀린 점수**가 나온다 — rep 카운팅이 무릎 각도를
         # 스쿼트 고유의 무릎·고관절 규칙으로 세기 때문이다.
-        exercise_type = resolve_exercise_type(exercise_id)
+        exercise_type = resolve_exercise_type(exercise_id, request.exercise_code)
         if exercise_type is None:
             # abort 인 이유: Spring 의 onNext 는 success 필드를 보지 않고 세션 id 만 로깅한다
             # (ExerciseAnalysisService.java:244-247). 즉 success=False 로 거절하면 그대로
             # 삼켜져 세션이 IN_PROGRESS 로 남는다 — «명시적 실패» 라는 이 변경의 목적이
             # 무너진다. onError 경로는 markAsFailedIfStillInProgress 로 세션을 닫아준다.
             logger.error(
-                "[Spring → AI] StartAnalysis 거절 — 분석기 없음 (session=%s, exercise=%s, 지원=%s)",
+                "[Spring → AI] StartAnalysis 거절 — 분석기 없음 (session=%s, exercise=%s, code=%s, 지원=%s)",
                 session_id,
                 exercise_id,
-                supported_exercise_ids(),
+                request.exercise_code or "-",
+                supported_exercise_types(),
             )
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
@@ -148,7 +149,7 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
             request.reference_poses, exercise_type
         )
 
-        if not reference_angles and exercise_type != "lunge":
+        if not reference_angles and get_rule(exercise_type).scores_sync:
             logger.warning(
                 "세션 %s에 reference 각도 시퀀스가 비어 있음 — sync_rate는 0으로 계산됨",
                 session_id,
@@ -223,13 +224,14 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         # W009(SESSION_REATTACH_UNAVAILABLE) 로 옮기는 경로가 이미 있어서다 — 바로 아래
         # «기준 좌표 복원 실패» 분기와 같은 형태다. StartAnalysis 쪽은 Spring 이 success 를
         # 안 읽어서 abort 가 아니면 삼켜진다.
-        exercise_type = resolve_exercise_type(request.exercise_id)
+        exercise_type = resolve_exercise_type(request.exercise_id, request.exercise_code)
         if exercise_type is None:
             logger.error(
-                "세션 %s 재부착 실패 — 분석기 없음 (exercise=%s, 지원=%s)",
+                "세션 %s 재부착 실패 — 분석기 없음 (exercise=%s, code=%s, 지원=%s)",
                 session_id,
                 request.exercise_id,
-                supported_exercise_ids(),
+                request.exercise_code or "-",
+                supported_exercise_types(),
             )
             return exercise_pb2.ReattachResponse(
                 success=False,
@@ -239,7 +241,7 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
 
         reference_angles = _parse_reference_poses(request.reference_poses, exercise_type)
 
-        if not reference_angles and exercise_type != "lunge":
+        if not reference_angles and get_rule(exercise_type).scores_sync:
             # 시작 경로는 경고만 하고 진행한다(sync_rate 0). 재부착은 다르게 취급한다 — 이미 rep 을
             # 쌓아둔 세션을 sync_rate 가 전부 0 으로 나오는 상태로 이어붙이면, 사용자는 이어진 줄
             # 알지만 뒷부분 기록만 조용히 망가진다. 차라리 실패로 돌려 새로 시작하게 한다.

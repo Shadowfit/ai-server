@@ -1,4 +1,7 @@
-"""분석기 레지스트리 — «이 종목을 분석할 수 있는가» 의 단일 출처.
+"""종목 규칙표 — «이 종목을 분석할 수 있는가, 어떻게 다루는가» 의 단일 출처.
+
+종목마다 다른 점은 전부 RULES 에 값으로 적는다. 다른 파일에서 종목 이름으로 분기하지 말 것 — 새 종목을 더할 때
+빠뜨린 분기가 «조용히 틀린 결과» 가 된다. 종목을 더하는 법: RULES 에 한 줄 + DB exercises.code 를 같은 이름으로.
 
 이 모듈이 생긴 이유(이슈 #147): `StartAnalysis` 가 `exercise_type = "squat"` 을 **못박아**
 넣고 있어서, 어떤 종목으로 세션을 시작하든 스쿼트 분석기가 돌았다. 런지를 켜면 세션은
@@ -13,60 +16,55 @@
 `pullup` 이 들어 있지만, rep 카운팅은 그 표를 타지 않는다 —
 스쿼트 반복 분석기에는 해당 종목의 무릎·고관절 상태 규칙이 따로 있기 때문이다. 각도 표를
 기준으로 통과시키면 데드리프트가 무릎 각도로 rep 을 세는, 정확히 이 이슈가 없애려던 실패가
-다시 생긴다. 그래서 기준은 **분석기 보유 여부**(`_ANALYZERS`)다.
+다시 생긴다. 그래서 기준은 **분석기 보유 여부**(`RULES`)다.
 """
 
 from __future__ import annotations
 
-from app.core.squat_analyzer import StreamingSquatAnalyzer
+from dataclasses import dataclass
+
+from app.core.angle_cycle_analyzer import StreamingAngleCycleAnalyzer
 from app.core.lunge_analyzer import StreamingLungeAnalyzer
+from app.core.squat_analyzer import StreamingSquatAnalyzer
 
-# 운동 유형별 분석기 — stateless 클래스라 공유 가능.
-# 여기 없는 유형은 «분석할 수 없다» 는 뜻이고, 그것이 이 dict 의 유일한 의미다.
-_ANALYZERS: dict[str, StreamingSquatAnalyzer | StreamingLungeAnalyzer] = {
-    "squat": StreamingSquatAnalyzer("squat"),
-    "lunge": StreamingLungeAnalyzer(),
+
+@dataclass(frozen=True)
+class ExerciseRule:
+    # 상태는 세션이 갖는다 — 분석기 인스턴스는 모든 세션이 같이 쓴다.
+    analyzer: StreamingSquatAnalyzer | StreamingLungeAnalyzer | StreamingAngleCycleAnalyzer
+    # 기준 영상과 비교한 점수를 내는가. False 면 횟수만 센다 — 기준 좌표를 읽지 않고 점수도 안 내보낸다.
+    # DB exercises.repetition_only 와 반대로 짝이 맞아야 한다.
+    scores_sync: bool = False
+    # 내려갔다 왔지만 안 센 시도(«미인정»)를 세는가.
+    counts_rejected: bool = False
+    # 점수가 낮은 회차에서 허리 숙임(BACK_BENT)을 보는가 — 스쿼트에서만 확인한 문턱이다.
+    detects_bent_back: bool = False
+
+
+# 키 = DB exercises.code 의 소문자. 여기 없는 종목은 «분석할 수 없다» 는 뜻이다(플랭크 등).
+RULES: dict[str, ExerciseRule] = {
+    "squat": ExerciseRule(StreamingSquatAnalyzer("squat"),
+                          scores_sync=True, counts_rejected=True, detects_bent_back=True),
+    "lunge": ExerciseRule(StreamingLungeAnalyzer()),
 }
 
-# exercises.id → 분석기 키.
-#
-# ⚠️ **DB 의 id 를 여기 적어둔 것이라 결합이 약하다.** 시드가 바뀌면(마이그레이션에서 id 를
-#    다시 매기면) 이 표는 조용히 틀린다. 제대로 하려면 Spring 이 종목 코드를 실어 보내야
-#    하는데(#147 ㄴ안 계열), `exercises` 에 코드 컬럼이 없고 `name` 이 한국어라 컬럼 추가
-#    마이그레이션이 따라온다. 그건 별도 결정으로 두고, 지금은 표를 좁게 유지한다.
-#
-#    좁게 유지하는 것이 안전한 방향인 이유: 여기 없는 id 는 **거절**된다. 표가 낡으면
-#    «되던 것이 안 되는» 쪽으로 틀리지, «안 될 것이 되는» 쪽으로 틀리지 않는다.
-#
-# 현재 시드(V2__seed_master_data.sql): 1=스쿼트 · 2=런지 · 3=플랭크.
-# 플랭크는 아직 분석기가 없다. 런지는 전방 런지 횟수만 분석한다.
-_EXERCISE_ID_TO_TYPE: dict[int, str] = {
-    1: "squat",
-    2: "lunge",
-}
+# 종목 코드를 안 보내는 구버전 Spring 용. 시드 id(V2__seed_master_data.sql) — 새 종목은 여기 넣지 않는다.
+_LEGACY_ID_TO_TYPE: dict[int, str] = {1: "squat", 2: "lunge"}
 
 
-def resolve_exercise_type(exercise_id: int) -> str | None:
-    """`exercise_id` 로 분석기 키를 찾는다. 분석할 수 없으면 `None`.
+def resolve_exercise_type(exercise_id: int, exercise_code: str = "") -> str | None:
+    """Spring 이 준 종목 코드(없으면 id)로 규칙 키를 찾는다. 분석할 수 없으면 `None`.
 
-    매핑에 있어도 분석기가 없으면 `None` 을 준다 — 두 표가 어긋났을 때 «매핑에 있으니
-    괜찮다» 로 통과시키지 않기 위해서다.
+    코드가 왔는데 규칙이 없으면 id 로 되돌아가지 않는다 — 다른 종목의 분석기가 도는 길이 된다.
     """
-    exercise_type = _EXERCISE_ID_TO_TYPE.get(exercise_id)
-    if exercise_type is None or exercise_type not in _ANALYZERS:
-        return None
-    return exercise_type
+    exercise_type = exercise_code.strip().lower() if exercise_code.strip() else _LEGACY_ID_TO_TYPE.get(exercise_id)
+    return exercise_type if exercise_type in RULES else None
 
 
-def get_analyzer(exercise_type: str) -> StreamingSquatAnalyzer | StreamingLungeAnalyzer | None:
-    """분석기를 꺼낸다. 없으면 `None`."""
-    return _ANALYZERS.get(exercise_type)
+def get_rule(exercise_type: str) -> ExerciseRule | None:
+    return RULES.get(exercise_type)
 
 
-def supported_exercise_ids() -> list[int]:
-    """분석 가능한 `exercise_id` 목록 — 로그·에러 메시지용."""
-    return sorted(
-        exercise_id
-        for exercise_id, exercise_type in _EXERCISE_ID_TO_TYPE.items()
-        if exercise_type in _ANALYZERS
-    )
+def supported_exercise_types() -> list[str]:
+    """분석 가능한 종목 — 로그용."""
+    return sorted(RULES)

@@ -16,6 +16,7 @@ import secrets
 import orjson
 
 import exercise_pb2
+from app.core.analyzer_registry import get_rule
 from app.core.squat_analyzer import _torso_tilt_degrees
 from app.grpc import spring_client
 from app.grpc.correlation import wrap as correlation_wrap
@@ -56,8 +57,8 @@ def _landmarks_to_json(landmarks: list[Landmark], image_aspect_ratio: float | No
 
 
 def _rejected_count(state) -> int:
-    """응답의 rejected_count — 스쿼트 세션의 미인정 시도 수. 런지 등은 미인정 개념이 없어 0 이다(2026-10-21)."""
-    return state.rejected_count if state.exercise_type == "squat" else 0
+    """응답의 rejected_count — 미인정 시도 수. 미인정 개념이 없는 종목은 0 이다(2026-10-21)."""
+    return state.rejected_count if get_rule(state.exercise_type).counts_rejected else 0
 
 
 def _send_later(session_id: int, fn, /, *args, **kwargs) -> None:
@@ -154,12 +155,10 @@ def _owns_session(state, presented: str | None) -> bool:
     return secrets.compare_digest(presented, expected)
 
 
-def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buffer_cleared: bool = False) -> None:
+def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None:
     """rep 완성 뒤처리 — Spring 전송·BACK_BENT·재전송·completed_reps. **세션 락 밖에서** 부른다.
 
-    처음에는 사진 경로(`/pose`)와 좌표 경로(`/pose/frames`, 2026-12-10)가 같이 썼다(사진 경로는 2026-12-20 삭제). 버퍼 정리 규칙: 런지는 호출부가 스냅샷 직후 이미 비웠고, 그 밖은 여기서 스냅샷한 만큼만
-    왼쪽에서 덜어낸다. 🔴 좌표 경로는 묶음 처리 중 스냅샷 직후 버퍼를 비우고 **다음 rep 프레임을 이미 넣었으므로**
-    `buffer_cleared=True` 로 불러 덜어내기를 건너뛴다 — 안 그러면 다음 rep 의 앞부분을 지운다.
+    프레임 버퍼는 여기서 건드리지 않는다. 호출부가 스냅샷을 뜬 직후 이미 비웠고, 지금 버퍼에 있는 것은 다음 rep 의 프레임이다.
     """
     # 락 밖 — Spring 전송(gRPC)은 다른 세션은 물론 이 세션의 다음 프레임도 막지 않는다.
     pose_data_list = [
@@ -206,7 +205,7 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buff
     # 만들기 위해서"). 그런데 이 프레임을 만들 때 이미 감지된 원본 landmarks 객체가 있는데
     # 같은 요청 안에서 그걸 문자열로 만들었다가 도로 파싱하는 왕복이라, PerRepFrame에 필드
     # 하나(landmarks)를 얹어 그 왕복 자체를 없앴다.
-    if state.exercise_type == "squat" and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:
+    if get_rule(state.exercise_type).detects_bent_back and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:
         tilts = []
         for f in rep_frames_snapshot:
             if not f.landmarks:
@@ -227,8 +226,7 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buff
     # 버퍼를 비우는 스레드가 늘 하나다(종료 때의 마지막 비우기도 큐가 빈 뒤에 돈다).
     _send_later(state.session_id, flush_pending_feedback, state)
 
-    # 누적 요약 보관 + 현재 rep 버퍼 비우기 — 다시 락을 잡는다. clear() 가 스냅샷 이후 새로
-    # 들어온 프레임까지 지우면 안 되므로, 통째로 비우지 않고 스냅샷한 만큼만 왼쪽에서 덜어낸다.
+    # 누적 요약 보관 — 다시 락을 잡는다.
     from app.grpc.session_state import CompletedRep
 
     with state.state_lock:
@@ -239,11 +237,6 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame], *, buff
                 feedback_message=rep_event.feedback_message,
             )
         )
-        if state.exercise_type != "lunge" and not buffer_cleared:
-            for _ in range(len(rep_frames_snapshot)):
-                if not state.current_rep_frames:
-                    break
-                state.current_rep_frames.popleft()
 
     logger.info(
         "세션 %s rep %d 완성 (sync_rate=%.2f)",

@@ -28,9 +28,7 @@ from app.api.endpoints.frame_common import (
     _report_rejected_attempt,
     finish_rep,
 )
-from app.core.analyzer_registry import get_analyzer
-from app.core.lunge_analyzer import StreamingLungeAnalyzer
-from app.core.squat_analyzer import StreamingSquatAnalyzer
+from app.core.analyzer_registry import ExerciseRule, get_rule
 from app.grpc.session_state import PerRepFrame, get_registry
 from app.models.pose import (
     FRAMES_BODY_LIMIT_BYTES,
@@ -97,6 +95,8 @@ def _invalidate_attempt(state, message: str) -> None:
             state.squat_counter.invalidate()
         else:
             state.squat_counter.invalidate(message)
+    if state.cycle_state is not None:
+        state.cycle_state.invalidate()
     state.current_rep_frames.clear()
 
 
@@ -121,7 +121,7 @@ def _note_clock(state, t_ms: int, now: float) -> None:
         state.device_clock_lead_max_sec = round(lead, 3)
 
 
-def _process_batch(state, analyzer, req: PoseFramesRequest, now: float) -> _BatchOutcome:
+def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float) -> _BatchOutcome:
     """묶음을 한 장씩 분석기에 넣는다. 🔴 호출부가 `state.state_lock` 을 쥔 채로 부른다."""
     out = _BatchOutcome()
     aspect = req.image_aspect_ratio
@@ -172,16 +172,11 @@ def _process_batch(state, analyzer, req: PoseFramesRequest, now: float) -> _Batc
             continue
 
         timestamp_sec = round(state.elapsed_offset_sec + (t_ms - state.device_t0_ms) / 1000, 3)
-        if isinstance(analyzer, (StreamingLungeAnalyzer, StreamingSquatAnalyzer)):
-            angles, smoothed_knee_angle, rep_event, torso_tilt_deg, stagger_ratio = analyzer.process_frame(
-                state, landmarks, timestamp_sec=timestamp_sec, image_aspect_ratio=aspect,
-            )
-        else:
-            angles, smoothed_knee_angle, rep_event = analyzer.process_frame(state, landmarks)
-            torso_tilt_deg = stagger_ratio = None
+        angles, smoothed_knee_angle, rep_event, torso_tilt_deg, stagger_ratio = rule.analyzer.process_frame(
+            state, landmarks, timestamp_sec=timestamp_sec, image_aspect_ratio=aspect,
+        )
 
-        coaching = (state.squat_counter.coaching_event
-                    if state.exercise_type == "squat" and state.squat_counter is not None else None)
+        coaching = state.squat_counter.coaching_event if state.squat_counter is not None else None
         rejected_attempt = state.pending_rejected_attempt
         state.pending_rejected_attempt = None
 
@@ -209,14 +204,14 @@ def _process_batch(state, analyzer, req: PoseFramesRequest, now: float) -> _Batc
                                          rep_count=state.rep_count))
             out.after_lock.append(("rejected", rejected_attempt, frame))
         if rep_event is not None:
-            # 스냅샷 직후 버퍼를 비운다 — 묶음의 다음 프레임은 다음 rep 의 것이다(finish_rep 의 buffer_cleared).
+            # 스냅샷 직후 버퍼를 비운다 — 묶음의 다음 프레임은 다음 rep 의 것이다.
             snapshot = list(state.current_rep_frames)
             state.current_rep_frames.clear()
             out.events.append(FrameEvent(
                 t_ms=t_ms, type="REP_COMPLETED", rep_count=state.rep_count,
-                sync_rate=rep_event.sync_rate if state.exercise_type != "lunge" else None,
+                sync_rate=rep_event.sync_rate if rule.scores_sync else None,
                 message=rep_event.feedback_message,
-                go_deeper=getattr(rep_event, "go_deeper", False),  # 런지 사건에는 없는 필드다
+                go_deeper=getattr(rep_event, "go_deeper", False),  # 횟수만 세는 종목의 사건에는 없는 필드다
             ))
             out.after_lock.append(("rep", _PendingRep(rep_event, snapshot)))
     return out
@@ -240,8 +235,8 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
                            req.session_id)
         return _session_not_found(req.session_id)
 
-    analyzer = get_analyzer(state.exercise_type)
-    if analyzer is None:
+    rule = get_rule(state.exercise_type)
+    if rule is None:
         return PoseFramesResponse(success=False, skip_reason=PoseSkipReason.UNSUPPORTED_EXERCISE,
                                   message=f"미지원 운동: {state.exercise_type}")
 
@@ -256,12 +251,12 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
                            req.session_id, state.input_source)
             return _session_not_found(req.session_id)
 
-        out = _process_batch(state, analyzer, req, now)
+        out = _process_batch(state, rule, req, now)
         rep_count = state.rep_count
         rejected_count = _rejected_count(state)
         squat_progress = (
             SquatProgress(stage=state.squat_counter.stage, guidance=state.squat_counter.guidance)
-            if state.exercise_type == "squat" and state.squat_counter is not None else None
+            if state.squat_counter is not None else None
         )
         lunge_progress = state.lunge_state.progress() if state.lunge_state is not None else None
 
@@ -273,8 +268,8 @@ def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesRe
             _report_rejected_attempt(state.session_id, attempt, frame)
         else:
             pending = item[1]
-            finish_rep(state, pending.rep_event, pending.frames, buffer_cleared=True)
-            if state.exercise_type != "lunge":
+            finish_rep(state, pending.rep_event, pending.frames)
+            if rule.scores_sync:
                 last_sync_rate = pending.rep_event.sync_rate
 
     return PoseFramesResponse(
