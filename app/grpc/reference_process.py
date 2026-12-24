@@ -23,7 +23,7 @@ from app.grpc.correlation import get_correlation_id
 try:
     import fcntl
 except ImportError:  # Windows 로컬 개발 — 워커가 하나라 잠글 상대가 없다
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 

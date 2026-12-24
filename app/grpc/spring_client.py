@@ -306,7 +306,7 @@ def send_rejected_attempt(
 
 
 # 세션 입력 방식 → proto (SessionState.input_source 값). 모르는 값은 UNSPECIFIED 로 — 억지로 어느 쪽에 넣지 않는다.
-_ANALYSIS_SOURCE = {
+_ANALYSIS_SOURCE: dict[str | None, int] = {
     "server": exercise_pb2.ANALYSIS_SOURCE_SERVER,
     "device": exercise_pb2.ANALYSIS_SOURCE_DEVICE,
 }

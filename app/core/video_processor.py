@@ -89,14 +89,14 @@ def analyze_video(
             reject_split_stance=not reference,
         )
         valid_metric_index = 0
-        for frame in frames:
+        for result in frames:
             while (
                 valid_metric_index < len(landmark_frames)
                 and landmark_frames[valid_metric_index] is None
             ):
                 valid_metric_index += 1
             if valid_metric_index < len(squat_frame_metrics):
-                frame.squat_metrics = squat_frame_metrics[valid_metric_index]
+                result.squat_metrics = squat_frame_metrics[valid_metric_index]
                 valid_metric_index += 1
 
     return VideoAnalysisResult(

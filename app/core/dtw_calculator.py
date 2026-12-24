@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Sequence
+from typing import TypeGuard
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -269,7 +270,7 @@ def resolve_sync_thresholds(
 
     로그는 남기지 않는다 — 요청을 받는 자리(exercise_servicer)가 원래 값과 비교해 경고한다.
     """
-    def _valid(value: float | None) -> bool:
+    def _valid(value: float | None) -> TypeGuard[float]:
         return value is not None and math.isfinite(value) and 0.0 < value <= 100.0
 
     g = float(good) if _valid(good) else DEFAULT_SYNC_GOOD

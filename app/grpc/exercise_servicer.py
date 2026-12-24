@@ -40,7 +40,7 @@ def _parse_reference_poses(
     reference_poses, exercise_type: str
 ) -> list[list[float]]:
     """Spring이 보낸 reference PoseDataRequest 리스트 → 각도 시퀀스로 변환."""
-    if not get_rule(exercise_type).scores_sync:
+    if not get_rule(exercise_type).scores_sync:  # type: ignore[union-attr]
         return []  # 횟수만 세는 종목 — 비교할 점수가 없다.
     sequences: list[list[float]] = []
     missing_aspect = 0
@@ -146,10 +146,10 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
             )
 
         reference_angles = _parse_reference_poses(
-            request.reference_poses, exercise_type
+            request.reference_poses, exercise_type  # type: ignore[arg-type]
         )
 
-        if not reference_angles and get_rule(exercise_type).scores_sync:
+        if not reference_angles and get_rule(exercise_type).scores_sync:  # type: ignore[union-attr, arg-type]
             logger.warning(
                 "세션 %s에 reference 각도 시퀀스가 비어 있음 — sync_rate는 0으로 계산됨",
                 session_id,
@@ -169,7 +169,7 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
             session_id=session_id,
             exercise_id=exercise_id,
             reference_angles=reference_angles,
-            exercise_type=exercise_type,
+            exercise_type=exercise_type,  # type: ignore[arg-type]
             persona=persona,
             session_nonce=request.session_nonce or None,
             depth_mode=depth_mode,
@@ -241,7 +241,7 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
 
         reference_angles = _parse_reference_poses(request.reference_poses, exercise_type)
 
-        if not reference_angles and get_rule(exercise_type).scores_sync:
+        if not reference_angles and get_rule(exercise_type).scores_sync:  # type: ignore[union-attr]
             # 시작 경로는 경고만 하고 진행한다(sync_rate 0). 재부착은 다르게 취급한다 — 이미 rep 을
             # 쌓아둔 세션을 sync_rate 가 전부 0 으로 나오는 상태로 이어붙이면, 사용자는 이어진 줄
             # 알지만 뒷부분 기록만 조용히 망가진다. 차라리 실패로 돌려 새로 시작하게 한다.

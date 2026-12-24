@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI):
     _pool_task = None
     if settings.FRAME_PATH_METRICS:
         _pool_task = asyncio.create_task(
-            frame_path.sample_pool(frame_path.get_recorder()),
+            frame_path.sample_pool(frame_path.get_recorder()),  # type: ignore[arg-type]
             name="frame-path-pool-sampler",
         )
         logger.warning("🔬 스레드풀·루프 샘플러 ON — 20ms 주기")

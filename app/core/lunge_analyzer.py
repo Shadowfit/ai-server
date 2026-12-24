@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app.core.stance import stance_features
 from app.models.pose import Landmark, LungeProgress
@@ -84,8 +84,8 @@ class LungeThresholds:
 class LungeState:
     # "calibrating"은 더 이상 만들어지지 않는다 — 응답 스키마(LungeProgress.phase)와의
     # 호환을 위해 값 자체만 남겨둔다. 세션은 항상 "ready"에서 시작한다.
-    phase: str = "ready"
-    lead_leg: str | None = None
+    phase: Literal["calibrating", "ready", "descending", "returning"] = "ready"
+    lead_leg: Literal["left", "right"] | None = None
     left_reps: int = 0
     right_reps: int = 0
     unassigned_reps: int = 0
@@ -268,13 +268,13 @@ class StreamingLungeAnalyzer:
             s.bottom_since = s.return_since = None
             s.guidance = "스쿼트 자세로 인식돼 이번 동작은 세지 않았어요. 다리를 앞뒤로 벌려주세요."
             return angles, lead_knee, None, torso_tilt, stagger_ratio
-        if now - s.started_at >= t.min_rep_sec:
+        if now - s.started_at >= t.min_rep_sec:  # type: ignore[operator]
             state.rep_count += 1
             if s.lead_leg == "left":
                 s.left_reps += 1
             else:
                 s.right_reps += 1
-            event = LungeRepEvent(state.rep_count, s.lead_leg)
+            event = LungeRepEvent(state.rep_count, s.lead_leg)  # type: ignore[arg-type]
         s.phase, s.lead_leg = "ready", None
         s.bottom_since = s.return_since = None
         s.split_seen = False

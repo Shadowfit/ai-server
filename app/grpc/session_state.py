@@ -107,7 +107,7 @@ class RepFrameBuffer(deque):
     예전 `deque(maxlen=60)` 의 «넘치면 가장 오래된 것부터 버린다» 와 방향이 같다.
     """
 
-    def append(self, frame: "PerRepFrame") -> None:  # type: ignore[override]
+    def append(self, frame: "PerRepFrame") -> None:
         super().append(frame)
         newest = frame.timestamp_sec
         while len(self) > 1 and newest - self[0].timestamp_sec > REP_BUFFER_WINDOW_SEC:

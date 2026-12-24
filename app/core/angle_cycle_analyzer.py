@@ -118,7 +118,7 @@ class StreamingAngleCycleAnalyzer:
                    or not p.visibility >= self.rule.visibility for p in points):
                 continue
             try:
-                angles.append(_angle(*((p.x * aspect, p.y) for p in points)))
+                angles.append(_angle(*((p.x * aspect, p.y) for p in points)))  # type: ignore[union-attr]
             except ValueError:
                 continue
         return (angles, sum(angles) / len(angles)) if angles else None

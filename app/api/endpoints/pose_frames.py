@@ -189,7 +189,7 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
             timestamp_sec=timestamp_sec,
             joint_coordinates=_landmarks_to_json(landmarks),
             angles=angles,
-            smoothed_knee_angle=smoothed_knee_angle,
+            smoothed_knee_angle=smoothed_knee_angle,  # type: ignore[arg-type]
             landmarks=landmarks,
             torso_tilt_deg=torso_tilt_deg,
             stagger_ratio=stagger_ratio,
@@ -218,7 +218,7 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
 
 
 @router.post("/frames", response_model=PoseFramesResponse)
-def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesResponse:
+def detect_pose_frames(req: PoseFramesRequest, request: Request) -> PoseFramesResponse | JSONResponse:
     """좌표 묶음 → 판정. `def` 인 이유는 `/pose` 와 같다 — Spring 콜백 gRPC 가 동기 블로킹이라 threadpool 에서 돈다."""
     now = time.monotonic()
 

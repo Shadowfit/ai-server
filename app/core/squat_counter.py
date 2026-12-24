@@ -262,7 +262,7 @@ class SquatCounter:
                     self.invalidate("발 위치가 바뀌었습니다. 제자리에서 다시 준비해주세요.")
                 return None, False
             self.ankle_outlier_since = None
-            self.tracked_sides = shared
+            self.tracked_sides = shared  # type: ignore[assignment]
 
         previous = self.filtered
         if previous is not None:
@@ -300,7 +300,7 @@ class SquatCounter:
             return raw, False
 
         if self.stage == "ready" and standing:
-            self.top_hip_height = 0.9 * self.top_hip_height + 0.1 * raw.hip_height
+            self.top_hip_height = 0.9 * self.top_hip_height + 0.1 * raw.hip_height  # type: ignore[operator]
 
         if self.stage == "ready" and not standing:
             self.stage, self.started_at = "descending", now
@@ -316,7 +316,7 @@ class SquatCounter:
 
         if self.stage == "descending":
             self.attempt_max_hip_drop = max(
-                self.attempt_max_hip_drop, raw.hip_height - self.top_hip_height
+                self.attempt_max_hip_drop, raw.hip_height - self.top_hip_height  # type: ignore[operator]
             )
             # 바닥은 연속 두 표본(bottom_confirm_sec 체류)이 있어야 확정한다 — 표본 하나로는 확정하지 않는
             # 의도적인 보수 판정이다(docs/verification/2026-09-21-verification-report.md §4).
@@ -346,7 +346,7 @@ class SquatCounter:
         if self.stage == "bottom":
             if bottom and self.bottom_band_since is None:
                 self.bottom_band_since = now
-            if bottom and now - self.bottom_band_since > t.max_bottom_sec:
+            if bottom and now - self.bottom_band_since > t.max_bottom_sec:  # type: ignore[operator]
                 self.invalidate("오래 앉아 있었습니다. 일어서서 다시 준비해주세요.")
                 return raw, False
             if not bottom:
@@ -371,7 +371,7 @@ class SquatCounter:
                 # 2026-09-21 note for the real clips this was found on.
                 if ((now - self.standing_since >= t.standing_confirm_sec
                      or dt >= t.standing_confirm_sec)
-                        and now - self.started_at >= t.min_active_sec):
+                        and now - self.started_at >= t.min_active_sec):  # type: ignore[operator]
                     if self.attempt_split_stance and self.reject_split_stance:
                         # 런지 자세로 굽혔다 편 동작 — 스쿼트 1회로 세지 않는다.
                         self.stage = "ready"

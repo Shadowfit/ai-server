@@ -30,6 +30,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -232,7 +233,7 @@ class Recorder:
         with self._lock:
             rings = {s: list(v) for s, v in self._ring.items()}
             seen = dict(self._seen)
-            out = {
+            out: dict[str, Any] = {
                 "requests": self.requests,
                 "partial": self.partial,
                 "inflight_http": self.inflight_http,

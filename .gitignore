@@ -9,3 +9,5 @@ build/
 node_modules/
 # CI 테스트 수 검사(§6-7)가 읽는 pytest 결과
 test-results.xml
+.coverage
+.mypy_cache/

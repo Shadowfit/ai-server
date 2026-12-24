@@ -59,7 +59,7 @@ def _landmarks_to_json(landmarks: list[Landmark], image_aspect_ratio: float | No
 
 def _rejected_count(state) -> int:
     """응답의 rejected_count — 미인정 시도 수. 미인정 개념이 없는 종목은 0 이다(2026-10-21)."""
-    return state.rejected_count if get_rule(state.exercise_type).counts_rejected else 0
+    return state.rejected_count if get_rule(state.exercise_type).counts_rejected else 0  # type: ignore[union-attr]
 
 
 def _send_later(session_id: int, fn, /, *args, **kwargs) -> None:
@@ -206,7 +206,7 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> None
     # 만들기 위해서"). 그런데 이 프레임을 만들 때 이미 감지된 원본 landmarks 객체가 있는데
     # 같은 요청 안에서 그걸 문자열로 만들었다가 도로 파싱하는 왕복이라, PerRepFrame에 필드
     # 하나(landmarks)를 얹어 그 왕복 자체를 없앴다.
-    if get_rule(state.exercise_type).detects_bent_back and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:
+    if get_rule(state.exercise_type).detects_bent_back and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:  # type: ignore[union-attr]
         tilts = []
         for f in rep_frames_snapshot:
             if not f.landmarks:
