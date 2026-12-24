@@ -3,7 +3,7 @@
 무엇을 고정하나:
     1. `SquatCounter(reject_split_stance=False)` 는 «런지 자세» 로 보인 반복도 센다. 기본값(True)은
        지금처럼 버린다 — 사용자 경로(실시간·/video)는 기본값만 쓴다.
-    2. `_extract_reference_poses_from_video` 의 실패는 관리자에게 보여줄 한국어 사유를 담은
+    2. `extract_reference_poses_from_video` 의 실패는 관리자에게 보여줄 한국어 사유를 담은
        `ReferenceExtractionError` 로 나온다 — 열 수 없음 · 사람 없음 · 반복 없음.
     3. `_extract_and_send_reference` 는 실패를 로그로만 남기지 않고 `send_reference_failure` 로
        Spring 에 알린다. 예상 못 한 예외는 예외 이름만 싣는다.
@@ -31,14 +31,14 @@ from app.core.squat_analyzer import analyze_squat_frames
 from app.core.squat_counter import SquatCounter
 from app.grpc import exercise_servicer as servicer_mod
 from app.grpc import spring_client
-from app.grpc.exercise_servicer import (
+from app.core.reference_extraction import (
     REFERENCE_MSG_CANNOT_OPEN,
     REFERENCE_MSG_NO_PERSON,
     REFERENCE_MSG_NO_REP,
     ReferenceExtractionError,
-    _extract_and_send_reference,
-    _extract_reference_poses_from_video,
+    extract_reference_poses_from_video,
 )
+from app.grpc.exercise_servicer import _extract_and_send_reference
 from tests.test_exercise_separation import _LUNGE_BOTTOM, _LUNGE_STAND, _cycle
 from tests.test_squat_analyzer import _frame
 
@@ -124,35 +124,35 @@ def test_열리지_않는_파일은_열_수_없음으로_알린다(tmp_path):
     bad = tmp_path / "not-a-video.mp4"
     bad.write_bytes(b"this is not a video at all")
     with pytest.raises(ReferenceExtractionError) as e:
-        _extract_reference_poses_from_video(str(bad))
+        extract_reference_poses_from_video(str(bad))
     assert e.value.message == REFERENCE_MSG_CANNOT_OPEN
 
 
 def test_열려도_한_장도_못_읽으면_열_수_없음으로_알린다(monkeypatch):
     _fake_video(monkeypatch, _FakeCapture(0), [])
     with pytest.raises(ReferenceExtractionError) as e:
-        _extract_reference_poses_from_video("/fake.mp4")
+        extract_reference_poses_from_video("/fake.mp4")
     assert e.value.message == REFERENCE_MSG_CANNOT_OPEN
 
 
 def test_사람이_안_보이는_영상은_사람_없음으로_알린다(monkeypatch):
     _fake_video(monkeypatch, _FakeCapture(30), [None] * 30)
     with pytest.raises(ReferenceExtractionError) as e:
-        _extract_reference_poses_from_video("/fake.mp4")
+        extract_reference_poses_from_video("/fake.mp4")
     assert e.value.message == REFERENCE_MSG_NO_PERSON
 
 
 def test_사람은_보이는데_반복이_없으면_반복_없음으로_알린다(monkeypatch):
     _fake_video(monkeypatch, _FakeCapture(30), [_frame(175) for _ in range(30)])
     with pytest.raises(ReferenceExtractionError) as e:
-        _extract_reference_poses_from_video("/fake.mp4")
+        extract_reference_poses_from_video("/fake.mp4")
     assert e.value.message == REFERENCE_MSG_NO_REP
 
 
 def test_반복이_있으면_비율_표식을_단_좌표를_돌려준다(monkeypatch):
     knees = _squat_knees()
     _fake_video(monkeypatch, _FakeCapture(len(knees)), [_frame(k) for k in knees])
-    poses = _extract_reference_poses_from_video("/fake.mp4")
+    poses = extract_reference_poses_from_video("/fake.mp4")
     assert poses
     assert poses[0].timestamp_sec == 0.0
     marker = [item for item in orjson.loads(poses[0].joint_coordinates) if item["index"] == -1]
@@ -166,7 +166,7 @@ def test_추출_실패는_사유를_Spring_에_보낸다(monkeypatch):
     def _fail(_path):
         raise ReferenceExtractionError(REFERENCE_MSG_NO_REP)
 
-    monkeypatch.setattr(servicer_mod, "_extract_reference_poses_from_video", _fail)
+    monkeypatch.setattr(servicer_mod, "extract_in_child_process", _fail)
     failure = mock.Mock(return_value=True)
     success = mock.Mock(return_value=True)
     monkeypatch.setattr(servicer_mod.spring_client, "send_reference_failure", failure)
@@ -182,7 +182,7 @@ def test_예상_못_한_예외는_예외_이름을_실어_보낸다(monkeypatch)
     def _boom(_path):
         raise RuntimeError("mediapipe 내부 오류")
 
-    monkeypatch.setattr(servicer_mod, "_extract_reference_poses_from_video", _boom)
+    monkeypatch.setattr(servicer_mod, "extract_in_child_process", _boom)
     failure = mock.Mock(return_value=False)  # 통보 자체가 실패해도 예외가 새면 안 된다
     monkeypatch.setattr(servicer_mod.spring_client, "send_reference_failure", failure)
     monkeypatch.setattr(servicer_mod.spring_client, "send_reference_poses", mock.Mock())
@@ -194,7 +194,7 @@ def test_예상_못_한_예외는_예외_이름을_실어_보낸다(monkeypatch)
 
 def test_성공하면_실패_통보는_안_보낸다(monkeypatch):
     poses = [exercise_pb2.PoseDataRequest(timestamp_sec=0.0, joint_coordinates="[]")]
-    monkeypatch.setattr(servicer_mod, "_extract_reference_poses_from_video", lambda _p: poses)
+    monkeypatch.setattr(servicer_mod, "extract_in_child_process", lambda _p: poses)
     failure = mock.Mock()
     success = mock.Mock(return_value=True)
     monkeypatch.setattr(servicer_mod.spring_client, "send_reference_failure", failure)

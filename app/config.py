@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     SYNC_RATE_TAU_DEG: float = 24.0
 
     # 영상 전처리 설정
+    # 기준 영상 추출 프로세스의 상한(초). 넘기면 죽이고 관리자에게 «너무 오래 걸린다» 고 알린다.
+    # Claude 선택(사용자 미확정): 600초. 운영 추출 시간을 잰 값이 아니라 «멈춘 프로세스가 영영 남지 않게» 하는 안전망이다.
+    REFERENCE_EXTRACT_TIMEOUT_SEC: float = Field(default=600.0, gt=0)
+
     VIDEO_MAX_FPS: int = 30
     VIDEO_PROCESS_FPS: int = 10  # 분석 시 초당 프레임 수
     SQUAT_ROI_MIN_X: float = 0.38

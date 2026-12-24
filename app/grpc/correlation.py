@@ -54,6 +54,11 @@ def get_correlation_id() -> str:
     return _correlation_id.get()
 
 
+def set_correlation_id(raw: str | None) -> None:
+    """바깥에서 받은 id 를 이 컨텍스트에 심는다 — 자식 프로세스가 부모의 id 를 잇는 자리. 쓸 수 없는 값이면 새로 만든다."""
+    _correlation_id.set(sanitize(raw) or new_correlation_id())
+
+
 def ensure_correlation_id(prefix: str = "ai") -> str:
     """컨텍스트에 id 가 있으면 그대로, 없으면 새로 발급해 **컨텍스트에 심고** 반환한다.
 

@@ -12,7 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.config import settings
-from app.core.mediapipe_detector import get_detector
 from app.grpc.correlation import CorrelationHttpMiddleware, install_log_record_factory
 from app.grpc.server import grpc_status, run_grpc_server, stop_grpc_server
 from app.middleware.auth import InternalAuthMiddleware
@@ -34,8 +33,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 서버 시작 시 MediaPipe 모델 미리 로드 — 정답지(기준 영상) 추출용이다. 실시간 프레임의 관절은 앱이 찾는다.
-    get_detector()
+    # MediaPipe 는 여기서 올리지 않는다 — 쓰는 곳은 기준 영상 추출뿐이고, 그건 별도 프로세스가 한다
+    # (app/core/reference_extraction.py). 실시간 프레임의 관절은 앱이 찾는다.
 
     # gRPC 서버를 백그라운드 스레드로 함께 실행
     grpc_thread = threading.Thread(
@@ -112,7 +111,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
-    description="MediaPipe 포즈 감지, DTW 동기화율 계산, 영상 전처리 API",
+    description="관절 좌표 실시간 판정, DTW 동기화율 계산, 기준 영상 좌표 추출 API",
     lifespan=lifespan,
     docs_url="/docs" if settings.DEBUG else None,
     redoc_url="/redoc" if settings.DEBUG else None,

@@ -74,7 +74,7 @@ def test_existing_file_is_accepted_before_extraction_finishes(monkeypatch, tmp_p
         sent.set()
         return True
 
-    monkeypatch.setattr(servicer_mod, "_extract_reference_poses_from_video", _fake_extract)
+    monkeypatch.setattr(servicer_mod, "extract_in_child_process", _fake_extract)
     monkeypatch.setattr(servicer_mod.spring_client, "send_reference_poses", _fake_send)
 
     resp = ExerciseServicer().ExtractReferenceData(
