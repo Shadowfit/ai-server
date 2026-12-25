@@ -37,14 +37,14 @@ class ExerciseRule:
     scores_sync: bool = False
     # 내려갔다 왔지만 안 센 시도(«미인정»)를 세는가.
     counts_rejected: bool = False
-    # 점수가 낮은 회차에서 허리 숙임(BACK_BENT)을 보는가 — 스쿼트에서만 확인한 문턱이다.
-    detects_bent_back: bool = False
+    # 회차마다 자세 결함(허리 숙임·상체 접힘·뒤꿈치 들림)을 보는가 — 스쿼트에서만 확인한 문턱이다.
+    detects_form_defects: bool = False
 
 
 # 키 = DB exercises.code 의 소문자. 여기 없는 종목은 «분석할 수 없다» 는 뜻이다(플랭크 등).
 RULES: dict[str, ExerciseRule] = {
     "squat": ExerciseRule(StreamingSquatAnalyzer("squat"),
-                          scores_sync=True, counts_rejected=True, detects_bent_back=True),
+                          scores_sync=True, counts_rejected=True, detects_form_defects=True),
     "lunge": ExerciseRule(StreamingLungeAnalyzer()),
 }
 

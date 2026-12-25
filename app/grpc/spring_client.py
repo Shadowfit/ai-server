@@ -532,7 +532,7 @@ class PendingFeedbackEvent(NamedTuple):
     AI 쪽 버퍼 원소**이기 때문이다(docs/decisions/feedback-batch-retransmission.md 축 A-2).
     """
 
-    feedback_type: str  # 8종 중 하나 — 지금 만드는 것은 스쿼트의 BACK_BENT 뿐이다
+    feedback_type: str  # Spring FeedbackType 중 하나 — 지금 만드는 것은 스쿼트의 SquatDefect(app/models/pose.py) 뿐이다
     rep_number: int  # 1-based. 멱등키의 일부다(#193 ②)
     sync_rate_at_trigger: float = 0.0
     occurred_at: datetime | None = None  # None 이면 전송 시각으로 채운다(표시용, 멱등키 아님)
@@ -557,7 +557,7 @@ def report_feedback_batch(
 ) -> tuple[FeedbackBatchOutcome, int]:
     """자세 결함 판정 batch 를 Spring 에 보낸다 (`ReportFeedbackBatch`, #193).
 
-    `frame_common.flush_pending_feedback` 이 rep 이 끝날 때마다 부른다. 지금 보내는 유형은 스쿼트의 BACK_BENT 하나다.
+    `frame_common.flush_pending_feedback` 이 rep 이 끝날 때마다 부른다. 보내는 유형은 스쿼트의 SquatDefect 다.
 
     재시도가 없는 이유·«실패 판정 뒤 무엇을 할지» 는 {@link FeedbackBatchOutcome} 참고.
     호출자는 반환된 outcome 으로 버퍼를 비울지/버릴지/유지할지 정한다

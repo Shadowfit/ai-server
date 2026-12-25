@@ -27,7 +27,7 @@ from app.api.endpoints import frame_common, pose_frames
 from app.core.angle_calculator import extract_angles
 from app.grpc import session_sender
 from app.grpc.session_state import get_registry
-from app.models.pose import DeviceFrame, PoseFramesRequest
+from app.models.pose import DeviceFrame, FrameEvent, PoseFramesRequest
 
 DATA = Path(__file__).resolve().parent / "fixtures" / "rep_accuracy"
 BASELINE = DATA / "baseline.json"
@@ -98,8 +98,15 @@ def reference_from(case: Case, seconds: float = 4.0) -> list[list[float]]:
 
 
 def count_reps(case: Case, rate: str, exercise: str = "squat", reference: Sequence[list[float]] = ()) -> int:
+    return replay(case, rate, exercise, reference)[0]
+
+
+def replay(case: Case, rate: str, exercise: str = "squat",
+           reference: Sequence[list[float]] = ()) -> tuple[int, list[FrameEvent]]:
+    """센 횟수와 앱에 나간 사건들."""
     rec = _recording(case.path)
     frames = [{"t_ms": round(f["t"] * 1000), "lm": f["lm"]} for f in _sample(rec["frames"], rate)]
+    events: list[FrameEvent] = []
     registry = get_registry()
     registry.remove(_SESSION_ID)
     state = registry.create(session_id=_SESSION_ID, exercise_id=1, reference_angles=list(reference), exercise_type=exercise,
@@ -119,10 +126,11 @@ def count_reps(case: Case, rate: str, exercise: str = "squat", reference: Sequen
                                       image_aspect_ratio=rec["aspect"], frames=batch), request)
                 if not response.success:
                     raise RuntimeError(f"{case.clip}: 좌표 묶음이 거절됐다 — {response.skip_reason}")
+                events += response.events
     finally:
         session_sender.set_session_sender(None)
         registry.remove(_SESSION_ID)
-    return state.rep_count
+    return state.rep_count, events
 
 
 def measure() -> dict[str, dict[str, int]]:

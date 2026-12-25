@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from app.core.form_checks import is_trunk_folded
 from app.core.stance import StanceFeatures, stance_features
 from app.models.pose import Landmark
 
@@ -21,6 +22,8 @@ from app.models.pose import Landmark
 # 안내 문구만 바꾼다 — 횟수와 미인정 사유 코드는 그대로다. 정말 얕게 앉은 사람이 들어도 틀리지 않는 문구로 둔다.
 VIEW_HIDDEN_MIN_HIP_DROP = 0.35
 VIEW_HIDDEN_MIN_KNEE = 139.0
+# 상체만 접어 미인정된 시도(기준은 form_checks.TRUNK_FOLD_TILT). 문구는 Claude 선택(사용자 미확정).
+TRUNK_FOLD_MESSAGE = "상체가 많이 숙여져 세지 못했어요. 가슴을 들고 무릎을 굽혀 앉아보세요."
 VIEW_HIDDEN_MESSAGE = "무릎이 굽는 모습이 잘 안 보여 세지 못했어요. 카메라에 45도로 서서 다시 해보세요."
 
 
@@ -193,6 +196,7 @@ class SquatCounter:
     top_hip_height: float | None = None
     attempt_max_hip_drop: float = 0.0
     attempt_min_knee: float = 180.0
+    attempt_max_tilt: float = 0.0
     coaching_event: str | None = None
     ankle_outlier_since: float | None = None
     tracked_sides: tuple[bool, bool] = (False, False)
@@ -226,6 +230,7 @@ class SquatCounter:
         self.top_hip_height = self.ankle_outlier_since = None
         self.attempt_max_hip_drop = 0.0
         self.attempt_min_knee = 180.0
+        self.attempt_max_tilt = 0.0
         self.coaching_event = None
         self.rejected_event = None
         self.tracked_sides = (False, False)
@@ -319,6 +324,7 @@ class SquatCounter:
             self.standing_since = self.bottom_since = self.bottom_band_since = None
             self.attempt_max_hip_drop = 0.0
             self.attempt_min_knee = 180.0
+            self.attempt_max_tilt = 0.0
             self.attempt_split_stance = False
             self.guidance = "편안한 범위에서 무릎과 고관절을 굽혀주세요."
 
@@ -332,6 +338,7 @@ class SquatCounter:
                 self.attempt_max_hip_drop, raw.hip_height - self.top_hip_height  # type: ignore[operator]
             )
             self.attempt_min_knee = min(self.attempt_min_knee, raw.knee_angle)
+            self.attempt_max_tilt = max(self.attempt_max_tilt, raw.torso_tilt)
             # 바닥은 연속 두 표본(bottom_confirm_sec 체류)이 있어야 확정한다 — 표본 하나로는 확정하지 않는
             # 의도적인 보수 판정이다(docs/verification/2026-09-21-verification-report.md §4).
             # 2026-10-21 에 «표본 간격 ≥ 확인창이면 한 장으로 확정» 을 넣었다가 같은 날 되돌렸다 — 사람 판정
@@ -350,7 +357,8 @@ class SquatCounter:
                         and self.attempt_max_hip_drop >= t.min_hip_drop * self.scale):
                     knee_hidden = (self.attempt_max_hip_drop >= VIEW_HIDDEN_MIN_HIP_DROP * self.scale
                                    and self.attempt_min_knee > VIEW_HIDDEN_MIN_KNEE)
-                    self.coaching_event = (VIEW_HIDDEN_MESSAGE if knee_hidden
+                    self.coaching_event = (TRUNK_FOLD_MESSAGE if is_trunk_folded(self.attempt_max_tilt)
+                                           else VIEW_HIDDEN_MESSAGE if knee_hidden
                                            else "이번 동작에서 충분히 내려간 장면을 확인하지 못했어요.")
                     self.rejected_count += 1
                     self.rejected_event = "DEPTH_NOT_CONFIRMED"

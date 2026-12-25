@@ -51,7 +51,7 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
 
     def test_기울기가_35도를_넘고_게이트도_실패하면_BACK_BENT_를_보낸다(self) -> None:
         _session(self, 9301)
-        responses, mock_fb = self._run_rep(9301, torso_tilt=75.0)
+        responses, mock_fb = self._run_rep(9301, torso_tilt=60.0)
 
         self.assertTrue(frames_driver.events(responses, "REP_COMPLETED"), "테스트 전제: rep 이 완성돼야 한다")
         self.assertEqual(
@@ -67,6 +67,17 @@ class BackBentFeedbackCallbackTest(unittest.TestCase):
         self.assertEqual(events[0].feedback_type, "BACK_BENT")
         # 같은 판정이 앱 응답에도 실린다 — 운동 중 음성·화면 안내의 재료다.
         self.assertEqual([e.feedback_type for e in frames_driver.events(responses, "REP_COMPLETED")], ["BACK_BENT"])
+
+    def test_상체가_접히면_자세_양호여도_TRUNK_FOLD_하나만_보낸다(self) -> None:
+        for good in (False, True):
+            with self.subTest(good=good):
+                state = _session(self, 9303)
+                if good:  # 기준 0점이면 어떤 점수든 «자세 양호»
+                    state.sync_good_threshold, state.sync_warn_threshold = 0.0, 0.0
+                responses, mock_fb = self._run_rep(9303, torso_tilt=75.0)
+                self.assertEqual([e.feedback_type for e in frames_driver.events(responses, "REP_COMPLETED")],
+                                 ["TRUNK_FOLD"])
+                self.assertEqual([e.feedback_type for c in mock_fb.call_args_list for e in c.args[3]], ["TRUNK_FOLD"])
 
     def test_기울기가_35도_밑이면_유형을_안_보낸다(self) -> None:
         _session(self, 9302)

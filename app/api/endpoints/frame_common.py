@@ -4,7 +4,7 @@
 있던 공용 함수를 여기로 옮겼다. 동작은 그대로다:
 
 - 세션 소유권 대조(`_owns_session`) — `/pose/frames` 를 지키는 것은 이 대조 하나다(#187 안 (d))
-- rep 완성 뒷처리(`finish_rep`) — Spring 전송·BACK_BENT·재전송·completed_reps
+- rep 완성 뒷처리(`finish_rep`) — Spring 전송·자세 결함·재전송·completed_reps
 - 미인정 시도 기록(`_report_rejected_attempt`), 피드백 재전송(`flush_pending_feedback`), 좌표 JSON(`_landmarks_to_json`)
 
 밑줄 이름은 옮기기 전 이름을 그대로 둔 것이다 — 시험·호출부가 같은 이름을 쓴다.
@@ -12,19 +12,19 @@
 
 import logging
 import secrets
-from typing import Literal
 
 from pydantic_core import to_json
 
 import exercise_pb2
 from app.core.analyzer_registry import get_rule
+from app.core.form_checks import is_heel_lifted, is_trunk_folded
 from app.core.squat_analyzer import _torso_tilt_degrees
 from app.grpc import spring_client
 from app.grpc.correlation import wrap as correlation_wrap
 from app.grpc.session_sender import get_session_sender
 from app.grpc.spring_client import pose_line
 from app.grpc.session_state import PerRepFrame
-from app.models.pose import Landmark
+from app.models.pose import Landmark, SquatDefect
 
 logger = logging.getLogger(__name__)
 
@@ -176,8 +176,8 @@ def _owns_session(state, presented: str | None) -> bool:
     return secrets.compare_digest(presented, expected)
 
 
-def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> Literal["BACK_BENT"] | None:
-    """rep 완성 뒤처리 — Spring 전송·BACK_BENT·재전송·completed_reps. **세션 락 밖에서** 부른다.
+def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> SquatDefect | None:
+    """rep 완성 뒤처리 — Spring 전송·자세 결함·재전송·completed_reps. **세션 락 밖에서** 부른다.
 
     이 회차에서 찾은 자세 결함 유형을 돌려준다(없으면 None). 호출부가 앱 응답에 싣는다 — 리포트와 운동 중 안내가 같은 판정을 쓴다.
 
@@ -228,23 +228,24 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> Lite
     # 만들기 위해서"). 그런데 이 프레임을 만들 때 이미 감지된 원본 landmarks 객체가 있는데
     # 같은 요청 안에서 그걸 문자열로 만들었다가 도로 파싱하는 왕복이라, PerRepFrame에 필드
     # 하나(landmarks)를 얹어 그 왕복 자체를 없앴다.
-    feedback_type: Literal["BACK_BENT"] | None = None
-    if get_rule(state.exercise_type).detects_bent_back and rep_event.feedback_message != "자세 양호" and rep_frames_snapshot:  # type: ignore[union-attr]
-        tilts = []
-        for f in rep_frames_snapshot:
-            if not f.landmarks:
-                continue
-            lm_by_index = {lm.index: lm for lm in f.landmarks}
-            tilts.append(_torso_tilt_degrees(lm_by_index))
-        if tilts and (sum(tilts) / len(tilts)) > _BACK_BENT_TILT_THRESHOLD:
-            feedback_type = "BACK_BENT"
-            state.pending_feedback_events.append(
-                spring_client.PendingFeedbackEvent(
-                    feedback_type=feedback_type,
-                    rep_number=rep_event.rep_number,
-                    sync_rate_at_trigger=rep_event.sync_rate,
-                )
+    defects: list[SquatDefect] = []
+    if get_rule(state.exercise_type).detects_form_defects and rep_frames_snapshot:  # type: ignore[union-attr]
+        tilts = [_torso_tilt_degrees({lm.index: lm for lm in f.landmarks}) for f in rep_frames_snapshot if f.landmarks]
+        if is_trunk_folded(max((f.torso_tilt_deg or 0.0 for f in rep_frames_snapshot), default=0.0)):
+            defects.append("TRUNK_FOLD")  # 상체만 접은 회차는 BACK_BENT 에도 걸린다 — 더 구체적인 쪽 하나만 남긴다
+        elif rep_event.feedback_message != "자세 양호" and tilts and sum(tilts) / len(tilts) > _BACK_BENT_TILT_THRESHOLD:
+            defects.append("BACK_BENT")
+        # 싱크로율은 발을 보지 않으므로 «자세 양호» 여도 본다.
+        if is_heel_lifted(rep_frames_snapshot, state.device_aspect_ratio or 1.0):
+            defects.append("HEEL_LIFT")
+    for defect in defects:
+        state.pending_feedback_events.append(
+            spring_client.PendingFeedbackEvent(
+                feedback_type=defect,
+                rep_number=rep_event.rep_number,
+                sync_rate_at_trigger=rep_event.sync_rate,
             )
+        )
 
     # 이번 rep에서 새로 생겼든 이전 rep에서 못 보내고 남았든, rep 완성마다 한 번 비워본다
     # (재전송, #193·docs/decisions/feedback-batch-retransmission.md §7). 같은 전송 큐에 세운다 — 위 묶음 다음에 돌고,
@@ -269,4 +270,5 @@ def finish_rep(state, rep_event, rep_frames_snapshot: list[PerRepFrame]) -> Lite
         rep_event.rep_number,
         rep_event.sync_rate,
     )
-    return feedback_type
+    # 운동 중에는 한 회차에 하나만 말한다 — 앞에 있는 것이 먼저다. 리포트에는 모두 남는다.
+    return defects[0] if defects else None

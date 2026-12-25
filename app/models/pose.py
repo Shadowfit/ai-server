@@ -115,6 +115,10 @@ class PoseFramesRequest(BaseModel):
     frames: list[DeviceFrame] = Field(..., min_length=1, max_length=FRAMES_MAX_PER_REQUEST)
 
 
+# 스쿼트 회차에서 찾는 자세 결함. Spring FeedbackType 과 앱 FEEDBACK_TYPE_LABEL 에 같은 이름이 있어야 한다.
+SquatDefect = Literal["TRUNK_FOLD", "BACK_BENT", "HEEL_LIFT"]
+
+
 class FrameSkip(BaseModel):
     t_ms: int
     reason: PoseSkipReason
@@ -133,7 +137,7 @@ class FrameEvent(BaseModel):
     go_deeper: bool = False
     # REP_COMPLETED 전용(스쿼트) — 이 회차의 자세 결함. Spring 에 보내는 유형과 같은 판정이다(frame_common.finish_rep).
     # 앱이 횟수 뒤에 페르소나 문장을 덧붙인다
-    feedback_type: Literal["BACK_BENT"] | None = None
+    feedback_type: SquatDefect | None = None
 
 
 class PoseFramesResponse(BaseModel):
