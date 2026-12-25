@@ -14,6 +14,16 @@ from app.core.stance import StanceFeatures, stance_features
 from app.models.pose import Landmark
 
 
+# 정면에서 찍으면 앉아도 2D 무릎 각도가 별로 줄지 않아 «깊이 미확인» 이 된다. 골반은 몸통의 이 비율 이상 내려갔는데
+# 무릎이 이 각도보다 덜 굽어 보였으면 카메라 방향 때문일 수 있다고 보고 방향을 안내한다.
+# 골반이 0.35 이상 내려간 구간의 무릎각은 옆·45도 영상에서 137도 이하, 정면 stock_16 은 141도 이상이었다 → 사이값 139.
+# 두 값은 Claude 선택(사용자 미확정). 간격이 좁고 정면 영상이 적다(docs/decisions/squat-repetition-counting.md «촬영 방향 안내»).
+# 안내 문구만 바꾼다 — 횟수와 미인정 사유 코드는 그대로다. 정말 얕게 앉은 사람이 들어도 틀리지 않는 문구로 둔다.
+VIEW_HIDDEN_MIN_HIP_DROP = 0.35
+VIEW_HIDDEN_MIN_KNEE = 139.0
+VIEW_HIDDEN_MESSAGE = "무릎이 굽는 모습이 잘 안 보여 세지 못했어요. 카메라에 45도로 서서 다시 해보세요."
+
+
 @dataclass(frozen=True)
 class SquatThresholds:
     # MDL Listing 1의 기본 각도. 2D 카메라 오차를 위한 여유값은 아래에 분리한다.
@@ -182,6 +192,7 @@ class SquatCounter:
     scale: float = 1.0
     top_hip_height: float | None = None
     attempt_max_hip_drop: float = 0.0
+    attempt_min_knee: float = 180.0
     coaching_event: str | None = None
     ankle_outlier_since: float | None = None
     tracked_sides: tuple[bool, bool] = (False, False)
@@ -214,6 +225,7 @@ class SquatCounter:
         self.anchors = ()
         self.top_hip_height = self.ankle_outlier_since = None
         self.attempt_max_hip_drop = 0.0
+        self.attempt_min_knee = 180.0
         self.coaching_event = None
         self.rejected_event = None
         self.tracked_sides = (False, False)
@@ -306,6 +318,7 @@ class SquatCounter:
             self.stage, self.started_at = "descending", now
             self.standing_since = self.bottom_since = self.bottom_band_since = None
             self.attempt_max_hip_drop = 0.0
+            self.attempt_min_knee = 180.0
             self.attempt_split_stance = False
             self.guidance = "편안한 범위에서 무릎과 고관절을 굽혀주세요."
 
@@ -318,6 +331,7 @@ class SquatCounter:
             self.attempt_max_hip_drop = max(
                 self.attempt_max_hip_drop, raw.hip_height - self.top_hip_height  # type: ignore[operator]
             )
+            self.attempt_min_knee = min(self.attempt_min_knee, raw.knee_angle)
             # 바닥은 연속 두 표본(bottom_confirm_sec 체류)이 있어야 확정한다 — 표본 하나로는 확정하지 않는
             # 의도적인 보수 판정이다(docs/verification/2026-09-21-verification-report.md §4).
             # 2026-10-21 에 «표본 간격 ≥ 확인창이면 한 장으로 확정» 을 넣었다가 같은 날 되돌렸다 — 사람 판정
@@ -334,7 +348,10 @@ class SquatCounter:
             if standing:
                 if (self.started_at is not None and now - self.started_at >= t.min_active_sec
                         and self.attempt_max_hip_drop >= t.min_hip_drop * self.scale):
-                    self.coaching_event = "이번 동작에서 충분히 내려간 장면을 확인하지 못했어요."
+                    knee_hidden = (self.attempt_max_hip_drop >= VIEW_HIDDEN_MIN_HIP_DROP * self.scale
+                                   and self.attempt_min_knee > VIEW_HIDDEN_MIN_KNEE)
+                    self.coaching_event = (VIEW_HIDDEN_MESSAGE if knee_hidden
+                                           else "이번 동작에서 충분히 내려간 장면을 확인하지 못했어요.")
                     self.rejected_count += 1
                     self.rejected_event = "DEPTH_NOT_CONFIRMED"
                 self.stage = "ready"
@@ -380,6 +397,7 @@ class SquatCounter:
                         self.tracked_sides = raw.visible_sides
                         self.standing_since = self.bottom_since = self.bottom_band_since = self.started_at = None
                         self.attempt_max_hip_drop = 0.0
+                        self.attempt_min_knee = 180.0
                         self.attempt_split_stance = False
                         self.coaching_event = "런지 자세로 인식돼 이번 동작은 세지 않았어요."
                         self.rejected_count += 1
@@ -393,6 +411,7 @@ class SquatCounter:
                     self.tracked_sides = raw.visible_sides
                     self.standing_since = self.bottom_since = self.bottom_band_since = self.started_at = None
                     self.attempt_max_hip_drop = 0.0
+                    self.attempt_min_knee = 180.0
                     self.coaching_event = "스쿼트 깊이를 확인하고 1회 기록했어요."
                     self.guidance = "서 있는 자세로 복귀했습니다. 다음 동작을 시작하세요."
                     return raw, True

@@ -1,6 +1,8 @@
 """횟수 정확도가 기준보다 나빠지면 막는다. 자료·측정은 `rep_accuracy.py`, 자료 설명은 `fixtures/rep_accuracy/README.md`."""
 import unittest
 
+from app.core.squat_counter import VIEW_HIDDEN_MESSAGE, SquatCounter
+from app.models.pose import DeviceFrame
 from tests import rep_accuracy as ra
 
 _UPDATE = "cd ai-server && python -m tests.rep_accuracy --update"
@@ -17,6 +19,21 @@ class RepAccuracyTest(unittest.TestCase):
                 self.assertNotEqual(verdict, "나빠짐", f"횟수 정확도가 나빠졌다 — {detail}")
                 # 나아진 값을 저장하지 않으면 다음 변경이 그만큼 되돌려도 안 걸린다.
                 self.assertNotEqual(verdict, "나아짐", f"좋아졌다! 새 기준을 저장해 커밋한다 — {detail}. {_UPDATE}")
+
+    def test_view_cue_only_on_front_clips(self) -> None:
+        """«45도로 서서» 안내가 정면 영상에서만 나온다 — 안내대로 찍은 사람에게 방향을 바꾸라고 하지 않는다."""
+        told = set()
+        for case in ra.load_cases():
+            rec = ra._recording(case.path)
+            for rate in ra.rates(case):
+                counter = SquatCounter()
+                for f in ra._sample(rec["frames"], rate):
+                    lm = DeviceFrame(t_ms=round(f["t"] * 1000), lm=f["lm"]).landmarks()
+                    counter.update(lm, f["t"], rec["aspect"])
+                    if counter.coaching_event == VIEW_HIDDEN_MESSAGE:
+                        told.add((case.clip, rate))
+        # stock_05(정면)는 골반이 내려가지 않은 것으로 잡혀 이 신호로는 못 잡는다.
+        self.assertEqual(told, {("stock_16", "15"), ("stock_16", "5"), ("stock_16", "2"), ("stock_03", "5")})
 
     def test_verdict(self) -> None:
         for truth, before, now, expected in ((5, 5, 5, "같음"), (5, 3, 4, "나아짐"), (5, 4, 3, "나빠짐"), (0, 0, 1, "나빠짐"),
