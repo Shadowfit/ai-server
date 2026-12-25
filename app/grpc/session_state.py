@@ -232,6 +232,10 @@ class SessionState:
     device_t0_ms: int | None = None
     device_last_t_ms: int | None = None
     device_aspect_ratio: float | None = None
+    # 상태가 살아 있는 채 재부착되면 켠다(2026-12-25). 앱이 새로 뜬 것이라 촬영 시계가 바뀌었을 수 있다(웹 새로고침·기기 교체·
+    # 재부팅) — 다음 묶음에서 옛 시계와 이어지는지 한 번 본다(pose_frames._check_clock_after_reattach).
+    device_clock_check: bool = False
+    device_last_arrival_mono: float | None = None
     # 남용 방어 — 서버 도착 시각 기준 창 안의 수락 장수(§4). 판정 상수가 아니다.
     device_window_start_mono: float | None = None
     device_window_count: int = 0

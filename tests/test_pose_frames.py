@@ -388,3 +388,67 @@ class StartAnalysisCapacityTest(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ReattachClockTest(_Base):
+    """AI 상태가 살아 있는 채 재부착됐는데 촬영 시계가 바뀐 경우(웹 새로고침·기기 교체·폰 재부팅) — 2026-12-25."""
+
+    def _start(self, t0: int = 300_000):
+        state = self._session()
+        _SpringMocks(self)
+        self._at(state, [t0, t0 + 200, t0 + 400], 1000.0)
+        state.rep_count = 4
+        return state
+
+    def _at(self, state, ts: list[int], mono: float, aspect: float = 0.5625):
+        with mock.patch.object(pose_frames.time, "monotonic", return_value=mono):
+            return self._send(state, [{"t_ms": t, "lm": _standing_lm()} for t in ts], aspect=aspect)
+
+    @staticmethod
+    def _ts(state) -> float:
+        """마지막 프레임의 timestamp_sec."""
+        return round(state.elapsed_offset_sec + (state.device_last_t_ms - state.device_t0_ms) / 1000, 3)
+
+    def _reattach(self, state):
+        from app.grpc.exercise_servicer import ExerciseServicer
+        import exercise_pb2
+        with mock.patch("app.grpc.exercise_servicer._parse_reference_poses", return_value=[[90.0]]):
+            res = ExerciseServicer().ReattachAnalysis(exercise_pb2.ReattachRequest(
+                session_id=state.session_id, exercise_id=1, exercise_code="SQUAT", session_nonce=_NONCE,
+                initial_rep_count=4, elapsed_sec=30.0), None)
+        self.assertTrue(res.already_active, res.message)
+
+    def test_clock_went_back(self) -> None:
+        state = self._start()
+        self._reattach(state)
+        out = self._at(state, [5_000, 5_200], 1020.0, aspect=0.75)   # 새 기기 — 시계도 화면비도 다르다
+        # 공백 뒤 첫 프레임은 분석기가 자세를 새로 잡느라 LOW_VISIBILITY 로 넘길 수 있다 — 시각·화면비로 버려지지 않는 것만 본다
+        self.assertLessEqual({s.reason for s in out.skipped}, {PoseSkipReason.LOW_VISIBILITY})
+        self.assertGreaterEqual(out.accepted, 1)
+        self.assertEqual(state.rep_count, 4)
+        # 마지막 좌표(0.4초) 뒤로 도착 간격(20초)만큼 잇는다 — 리포트 시각이 뒤로 가지 않는다
+        self.assertEqual(self._ts(state), 20.6)
+
+    def test_clock_jumped_ahead(self) -> None:
+        state = self._start()
+        self._reattach(state)
+        self._at(state, [864_000_000], 1020.0)
+        self.assertEqual(self._ts(state), 20.4)
+
+    def test_same_clock_is_kept_and_resend_is_not_counted_twice(self) -> None:
+        state = self._start()
+        self._reattach(state)
+        out = self._at(state, [300_200, 300_400, 302_000], 1001.6)   # 응답을 잃어 다시 보낸 묶음이 섞였다
+        self.assertEqual([s.reason for s in out.skipped], [PoseSkipReason.OUT_OF_ORDER] * 2)
+        self.assertEqual(self._ts(state), 2.0)
+
+    def test_buffered_frames_sent_late_keep_their_clock(self) -> None:
+        state = self._start()
+        self._reattach(state)
+        self._at(state, [300_600], 1060.0)   # 끊기기 전에 찍어 둔 것이 60초 뒤에 도착
+        self.assertEqual(self._ts(state), 0.6)
+        self._at(state, [360_600], 1060.2)
+        self.assertEqual(self._ts(state), 60.6)
+
+    def test_without_reattach_the_clock_rule_stays(self) -> None:
+        state = self._start()
+        self.assertEqual(self._at(state, [5_000], 1020.0).accepted, 0)

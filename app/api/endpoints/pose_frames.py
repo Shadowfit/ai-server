@@ -123,10 +123,44 @@ def _note_clock(state, t_ms: int, now: float) -> None:
         state.device_clock_lead_max_sec = round(lead, 3)
 
 
+# 재부착 뒤 첫 묶음의 촬영 시각이 옛 시계에서 이만큼 넘게 벗어나면 시계가 바뀐 것으로 본다.
+# Claude 선택(사용자 미확정, 2026-12-25): 10초. 앱이 다시 보내는 묶음·쌓아 둔 프레임은 5초 안쪽이라(resend.ts 2초, 버퍼 약 3초)
+# 그보다 넉넉해야 같은 시계의 늦은 묶음을 새 시계로 잘못 보고 두 번 세지 않는다. 이보다 적게 뒤로 간 새 시계는 그 차이만큼(최대
+# 10초) OUT_OF_ORDER 로 버려진 뒤 저절로 이어진다.
+CLOCK_CHANGE_TOLERANCE_SEC = 10.0
+_CLOCK_CHANGED_MESSAGE = "운동을 다시 이어요. 원위치에서 다시 준비해주세요."
+
+
+def _check_clock_after_reattach(state, first_t_ms: int, now: float) -> None:
+    """상태가 살아 있는 채 재부착된 뒤 첫 묶음 — 촬영 시계가 바뀌었으면 기준을 새로 잡는다(설계 §5).
+
+    안 잡으면 새 시계가 작을 때는 모든 좌표가 OUT_OF_ORDER 로 버려지고, 훨씬 클 때는 timestamp_sec 이 튀어 Spring 이 거절한다.
+    횟수와 분석기의 시각 단조성은 지킨다: 새 0 은 «마지막 좌표 + 그 뒤 도착까지 흐른 시간» 이다. 진행 중이던 시도만 버린다.
+    옛 시계보다 «앞서되 도착 경과보다는 뒤» 인 것은 그대로 둔다 — 끊기기 전에 찍어 둔 묶음이 늦게 온 모양이다.
+    """
+    state.device_clock_check = False
+    if state.device_last_t_ms is None:
+        return
+    waited = max(0.001, now - state.device_last_arrival_mono)
+    moved = (first_t_ms - state.device_last_t_ms) / 1000
+    if -CLOCK_CHANGE_TOLERANCE_SEC <= moved <= waited + CLOCK_CHANGE_TOLERANCE_SEC:
+        return
+    last_sec = state.elapsed_offset_sec + (state.device_last_t_ms - state.device_t0_ms) / 1000
+    state.elapsed_offset_sec = round(last_sec + waited, 3)
+    state.device_t0_ms = state.device_last_t_ms = state.device_aspect_ratio = None
+    state.device_first_arrival_mono = None
+    state.target_continuity.reset()
+    _invalidate_attempt(state, _CLOCK_CHANGED_MESSAGE)
+    logger.info("세션 %s — 재부착 뒤 촬영 시계가 바뀌었다(%.1f초 차이). %.1f초부터 이어서 센다",
+                state.session_id, moved, state.elapsed_offset_sec)
+
+
 def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float) -> _BatchOutcome:
     """묶음을 한 장씩 분석기에 넣는다. 🔴 호출부가 `state.state_lock` 을 쥔 채로 부른다."""
     out = _BatchOutcome()
     aspect = req.image_aspect_ratio
+    if state.device_clock_check:
+        _check_clock_after_reattach(state, req.frames[0].t_ms, now)
 
     for frame_in in req.frames:
         t_ms = frame_in.t_ms
@@ -152,6 +186,7 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
             state.device_gap_count += 1
             state.device_gap_total_ms += t_ms - state.device_last_t_ms
         state.device_last_t_ms = t_ms
+        state.device_last_arrival_mono = now
         _note_clock(state, t_ms, now)
 
         landmarks = frame_in.landmarks()

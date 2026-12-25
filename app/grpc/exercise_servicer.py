@@ -281,6 +281,9 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         )
 
         if already_active:
+            # 상태는 그대로 두되, 앱이 새로 떠 촬영 시계가 바뀌었을 수 있으니 다음 묶음에서 확인하게 한다.
+            with state.state_lock:
+                state.device_clock_check = True
             logger.info(
                 "세션 %s 는 이미 분석 중 — 상태 보존 (rep_count=%d). 중복 호출이거나 재시도다.",
                 session_id,
@@ -557,8 +560,13 @@ def _send_complete_analysis(state) -> None:
             "세션 %s 종료 — rep 전송 %d건이 %.0f초 안에 안 끝나 기다리지 않고 완료 보고를 보낸다",
             state.session_id, get_session_sender().pending(state.session_id), settings.STOP_SEND_DRAIN_TIMEOUT_SEC,
         )
-
-    flush_pending_feedback(state)
+        # 줄이 아직 돌고 있다 — 그 작업도 rep 뒤에 같은 피드백 버퍼를 비운다. 여기서 같이 비우면 한 건을 두 번 보내고, 두 스레드가
+        # 번갈아 꺼내다 빈 목록에서 터져 아래 완료 보고까지 못 나갔다(2026-12-25). 남은 피드백은 그 작업에 맡긴다.
+    else:
+        try:
+            flush_pending_feedback(state)
+        except Exception:  # 피드백은 잃어도 되지만 완료 보고는 잃으면 안 된다
+            logger.exception("세션 %s 종료 — 남은 피드백 전송 실패, 완료 보고는 계속한다", state.session_id)
 
     # 🔴 «끝난 뒤의 값» 을 한 번에, 락 안에서 읽는다. /pose 는 프레임을 수락한 뒤 가시성 스킵을 기록하기까지 state_lock 을 쥐고
     # 있는데, 종료 처리가 락 없이 읽으면 accepted_frame_count 만 오른 중간 상태를 볼 수 있다 — 그러면 측정 상태가

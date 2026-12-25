@@ -167,3 +167,43 @@ def test_완료_보고는_상한을_넘기면_기다리지_않고_나간다(monk
         exercise_servicer._send_complete_analysis(state)
     assert sent == ["complete"]
     gate.set()
+
+
+def _complete(session_id: int, flush) -> list[str]:
+    from app.grpc import exercise_servicer
+    from app.grpc.session_state import SessionState
+
+    sent: list[str] = []
+    state = SessionState(session_id=session_id, exercise_id=1, exercise_type="squat")
+    with mock.patch.object(exercise_servicer.spring_client, "report_complete_analysis",
+                           lambda **_kw: sent.append("complete")), \
+            mock.patch("app.api.endpoints.frame_common.flush_pending_feedback", flush):
+        exercise_servicer._send_complete_analysis(state)
+    return sent
+
+
+def test_전송_줄이_아직_돌면_피드백을_따로_비우지_않는다(monkeypatch) -> None:
+    """줄에 남은 작업도 같은 버퍼를 비운다 — 두 스레드가 같이 꺼내면 한쪽이 빈 목록에서 터진다(2026-12-25)."""
+    from app.config import settings
+    from app.grpc import session_sender
+
+    q = _queue()
+    session_sender.set_session_sender(q)
+    monkeypatch.setattr(settings, "STOP_SEND_DRAIN_TIMEOUT_SEC", 0.1)
+    gate = threading.Event()
+    q.submit(14, gate.wait, 5)
+    flushed: list[int] = []
+    assert _complete(14, lambda _s: flushed.append(1)) == ["complete"]
+    assert flushed == []
+    gate.set()
+
+
+def test_피드백_비우기가_터져도_완료_보고는_나간다() -> None:
+    from app.grpc import session_sender
+
+    session_sender.set_session_sender(_queue())
+
+    def boom(_state):
+        raise IndexError("pop from empty list")
+
+    assert _complete(15, boom) == ["complete"]
