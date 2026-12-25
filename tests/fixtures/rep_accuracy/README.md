@@ -36,6 +36,7 @@ python -m tests.rep_accuracy --update   # 정확도가 좋아졌을 때 기준 �
 
 - `normal`·`shallow`·`side`: 직접 찍은 영상. 정답은 `samples/validation/2026-09-21/ground-truth.json`. 좌표가 초당 약 3장으로만 남아 있어 그대로 한 번만 돌립니다.
 - `stock_*`: 공개 스톡 영상. 정답은 `samples/validation/2026-12-10/labels.csv`(01~06)와 `2026-12-24/labels.csv`(07~16)에 있습니다. 하강 중이나 앉은 채 시작한 첫 회는 정답에서 뺍니다. 07~16은 0.33초 간격 장면을 보고 AI가 셌고 사람이 확인한 것은 07뿐입니다. 초당 15·5·2장으로 돌립니다.
+- `fold_01`: 직접 찍은 틀린 자세 영상(상체만 접은 4회, 얕게 앉은 2회). 자세 판정 시험(`test_rep_accuracy.py`)에만 쓰고 횟수 정확도에는 넣지 않습니다.
 
 ## 한계
 

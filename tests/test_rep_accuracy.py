@@ -42,6 +42,15 @@ class RepAccuracyTest(unittest.TestCase):
         # 초당 2장에서는 바닥 장면이 적어 놓친다.
         self.assertEqual(found, {("stock_07", "15", 1, "HEEL_LIFT"), ("stock_07", "5", 1, "HEEL_LIFT")})
 
+    def test_trunk_fold_on_recorded_wrong_form(self) -> None:
+        """상체만 접은 실제 동작 4회에는 붙고, 뒤이어 상체를 세우고 얕게 앉은 2회에는 안 붙는다."""
+        # 정답 횟수를 정하기 어려운 영상이라 cases.csv 에는 넣지 않는다 — 자세 판정에만 쓴다.
+        clip = ra.Case("fold_01", ra.DATA / "fold_01.json.gz", True, "45deg", 0)
+        for rate in ("15", "5"):
+            with self.subTest(fps=rate):
+                told = [e.feedback_type for e in ra.replay(clip, rate)[1] if e.type == "REP_COMPLETED"]
+                self.assertEqual(told, ["TRUNK_FOLD"] * 4 + [None] * 2)
+
     def test_verdict(self) -> None:
         for truth, before, now, expected in ((5, 5, 5, "같음"), (5, 3, 4, "나아짐"), (5, 4, 3, "나빠짐"), (0, 0, 1, "나빠짐"),
                                              (5, 4, 6, "나빠짐"), (5, 5, 6, "나빠짐")):
