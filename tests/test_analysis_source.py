@@ -63,3 +63,8 @@ def test_완료_통보가_세션의_입력_방식을_넘긴다(source, model):
     kwargs = client.report_complete_analysis.call_args.kwargs
     assert kwargs["analysis_source"] == source
     assert kwargs["pose_model"] == model
+
+
+def test_판정_규칙을_싣고_안_주면_빈_문자열이다():
+    assert _sent(judgement_rule="r1-80-60").judgement_rule == "r1-80-60"
+    assert _sent().judgement_rule == ""

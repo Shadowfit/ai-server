@@ -359,6 +359,7 @@ def report_complete_analysis(
     measurement_status: str = "OK",
     analysis_source: str | None = None,
     pose_model: str | None = None,
+    judgement_rule: str = "",
 ) -> None:
     """최종 분석 결과를 Spring에 콜백. 즉시 재시도(3회) 뒤에도 안 되면 «느린 재시도» 로 넘긴다(#799).
 
@@ -366,7 +367,7 @@ def report_complete_analysis(
     NOT_FULLY_VISIBLE · NO_REP) — total_reps 가 0 인 이유를 Spring 이 사용자에게 안내할 수 있게 한다.
 
     `analysis_source` 는 세션 입력 방식("server" 사진 · "device" 좌표 · None 모름), `pose_model` 은 좌표 입력일 때 앱이
-    알린 관절 모델이다(온디바이스 설계 §6, 2026-12-10).
+    알린 관절 모델이다(온디바이스 설계 §6, 2026-12-10). `judgement_rule` 은 판정 규칙 이름이다(app/core/rule_version.py).
     """
     request = exercise_pb2.SessionCompleteRequest(
         session_id=session_id,
@@ -378,6 +379,7 @@ def report_complete_analysis(
         measurement_status=exercise_pb2.MeasurementStatus.Value(f"MEASUREMENT_{measurement_status}"),
         analysis_source=_ANALYSIS_SOURCE.get(analysis_source, exercise_pb2.ANALYSIS_SOURCE_UNSPECIFIED),
         pose_model=pose_model or "",
+        judgement_rule=judgement_rule,
     )
 
     # 재시도 루프 **밖에서** 한 번만 만든다 — 안에서 만들면 컨텍스트에 id 가 없을 때
