@@ -299,6 +299,9 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
             # 중복 호출·재시도만으로 시각이 앞으로 튄다. create_if_absent 가 상태를 보존하는 이유와
             # 같은 이유다.
             state.elapsed_offset_sec = max(0.0, request.elapsed_sec)
+            # 앞 회차는 지금과 다른 코드나 기준으로 판정했을 수 있다. 한 규칙으로 적으면 틀리므로 모름으로 둔다.
+            if request.initial_rep_count > 0 or request.initial_rejected_count > 0:
+                state.judged_by_one_rule = False
             logger.info(
                 "세션 %s 재부착 완료 — rep %d · 미인정 %d · 경과 %.1f초 부터 이어서 셈 "
                 "(분석기 내부 상태는 초기화)",
@@ -610,7 +613,7 @@ def _send_complete_analysis(state) -> None:
         analysis_source=analysis_source,
         pose_model=pose_model,
         # 이 세션을 판정한 규칙. 기준값은 세션이 시작·재부착할 때 받은 것이라 도중에 관리자가 바꿔도 달라지지 않는다.
-        judgement_rule=judgement_rule(state.sync_good_threshold, state.sync_warn_threshold),
+        judgement_rule=judgement_rule(state.sync_good_threshold, state.sync_warn_threshold) if state.judged_by_one_rule else "",
     )
 
     # 못 보낸 회차 좌표가 남아 있으면 완료 통보를 그 뒤로 미룬다. Spring 은 완료된 세션에 온 좌표를 버리고 리포트도 완료 순간의

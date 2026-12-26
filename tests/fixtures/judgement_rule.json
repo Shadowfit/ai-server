@@ -17,6 +17,7 @@
     "app/core/squat_analyzer.py": "8c8fbc25ad373304",
     "app/core/squat_counter.py": "a2dc0c2813a14348",
     "app/core/stance.py": "dc220b965ce9df94",
-    "app/utils/constants.py": "9e18317cf2e7d4b7"
+    "app/utils/constants.py": "9e18317cf2e7d4b7",
+    "app/grpc/session_state.py": "8e1777b9e6d20edb"
   }
 }

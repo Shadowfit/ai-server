@@ -131,6 +131,8 @@ class SessionState:
     # 같은 규약 — 세션 생성 시 정해지고 재부착에서는 덮어쓰지 않는다. 페르소나는 여기에 관여하지 않는다.
     sync_good_threshold: float = DEFAULT_SYNC_GOOD
     sync_warn_threshold: float = DEFAULT_SYNC_WARN
+    # 모든 회차를 이 상태의 규칙으로 판정했는가. 회차가 있는 세션을 재부착으로 새로 만들면 False — 완료 통보에 규칙을 안 싣는다.
+    judged_by_one_rule: bool = True
     # 세션 소유권 검증용 비밀값 (이슈 #187 안 (d)).
     #
     # Spring 이 세션 생성 시 만들어 ① REST 응답으로 클라에, ② StartAnalysis/ReattachAnalysis 로
