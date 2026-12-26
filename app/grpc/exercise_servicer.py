@@ -29,8 +29,11 @@ from app.core.dtw_calculator import resolve_sync_thresholds
 from app.grpc import spring_client
 from app.core.reference_extraction import REFERENCE_MSG_UNEXPECTED_PREFIX, ReferenceExtractionError
 from app.grpc.callback_pool import CallbackPool
+from app.grpc.correlation import ensure_correlation_id
 from app.grpc.correlation import wrap as correlation_wrap
 from app.grpc.reference_process import extract_in_child_process
+from app.grpc.result_recovery import finish_without_state
+from app.grpc.result_spool import get_spool
 from app.grpc.session_state import get_registry
 from app.grpc.spring_client import pose_line
 from app.models.pose import Landmark
@@ -264,13 +267,19 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
         # depth_mode 와 같은 규약 — 상태가 살아 있으면 create_if_absent 가 보관값을 유지한다.
         sync_good, sync_warn = _resolve_request_sync_thresholds(request, session_id, " 재부착")
 
+        # 재시작 전에 끝냈지만 아직 Spring 에 없는 회차가 파일에 있을 수 있다. Spring 이 아는 횟수부터 다시 세면 그 회차와 번호가
+        # 겹쳐 서로 다른 두 회가 한 회로 합쳐진다 — 둘 중 큰 쪽에서 잇는다(docs/decisions/ai-result-spool.md §4-5).
+        tail = get_spool().tail(session_id)
+        initial_rep_count = max(request.initial_rep_count, tail.rep_number if tail else 0)
+        elapsed_sec = max(0.0, request.elapsed_sec, tail.timestamp_sec if tail else 0.0)
+
         state, already_active = get_registry().create_if_absent(
             session_id=session_id,
             exercise_id=request.exercise_id,
             reference_angles=reference_angles,
             exercise_type=exercise_type,
             persona=request.persona or "BEGINNER",
-            initial_rep_count=request.initial_rep_count,
+            initial_rep_count=initial_rep_count,
             session_nonce=request.session_nonce or None,
             depth_mode=depth_mode,
             sync_good_threshold=sync_good,
@@ -298,10 +307,12 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
             # already_active 면 건드리지 않는다 — 그 세션은 기준점을 이미 갖고 있고, 여기서 덮으면
             # 중복 호출·재시도만으로 시각이 앞으로 튄다. create_if_absent 가 상태를 보존하는 이유와
             # 같은 이유다.
-            state.elapsed_offset_sec = max(0.0, request.elapsed_sec)
+            state.elapsed_offset_sec = elapsed_sec
             # 앞 회차는 지금과 다른 코드나 기준으로 판정했을 수 있다. 한 규칙으로 적으면 틀리므로 모름으로 둔다.
-            if request.initial_rep_count > 0 or request.initial_rejected_count > 0:
+            # 보관 파일로만 알게 된 회차도 앞 프로세스가 판정한 것이다.
+            if initial_rep_count > 0 or request.initial_rejected_count > 0:
                 state.judged_by_one_rule = False
+            get_spool().forget_tail(session_id)
             logger.info(
                 "세션 %s 재부착 완료 — rep %d · 미인정 %d · 경과 %.1f초 부터 이어서 셈 "
                 "(분석기 내부 상태는 초기화)",
@@ -351,6 +362,19 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
                     message="이미 중단 처리된 세션입니다(재송신).",
                     session_id=session_id,
                 )
+            # 재시작으로 상태는 잃었지만 파일이 남은 세션 — 완료 통보까지 있으면 그것이 가고 있고, 회차만 있으면 여기서 만든다.
+            if get_spool().already_stopped(session_id):
+                return exercise_pb2.StopResponse(
+                    success=True, message="재시작 전에 중단 처리된 세션입니다. 결과를 보내는 중입니다.", session_id=session_id)
+            tail = get_spool().take_over_stop(session_id)
+            if tail is not None:
+                logger.warning(
+                    "[Spring → AI] StopAnalysis — 재시작으로 상태를 잃은 세션을 남은 회차(%d회)로 끝낸다 (session=%s)",
+                    tail.rep_number, session_id,
+                )
+                finish_without_state(session_id, tail)
+                return exercise_pb2.StopResponse(
+                    success=True, message="남은 회차로 결과 보고 예약 완료.", session_id=session_id)
             logger.warning(
                 "[Spring → AI] StopAnalysis — 보유 기간 내 종료 기록이 없는 세션 (session=%s)",
                 session_id,
@@ -410,6 +434,11 @@ class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
                     else ""
                 ),
             )
+
+        # «받았다» 고 답하면 Spring 은 다시 보내지 않는다. 그래서 답하기 전에 지금까지의 결과를 파일로 남긴다 — 보내기 직전에
+        # 최종 값으로 덮어쓴다. 저장이 실패해도 종료는 그대로 진행한다(result_spool).
+        if get_spool().enabled:
+            _save_complete(session_id, _complete_kwargs(state))
 
         # 누적된 rep들로 최종 통계 산출 → 콜백 풀에서 Spring 콜백 (#614: 예전엔 호출마다 스레드를
         # 새로 만들어 Spring 이 느리면 수백 개로 불었다 — 풀은 상한이 있고 넘치면 큐에서 기다린다).
@@ -546,32 +575,12 @@ def get_complete_callback_pool() -> CallbackPool:
     return _complete_callback_pool
 
 
-def _send_complete_analysis(state) -> None:
-    """완료된 rep들의 통계를 모아 Spring에 CompleteAnalysis 호출."""
-    # gRPC 서버 쓰레드와 다른 컨텍스트라서 작은 지연으로 race 회피
-    time.sleep(0.1)
+def _save_complete(session_id: int, kwargs: dict) -> None:
+    get_spool().save_complete(session_id, spring_client.build_complete_request(**kwargs), ensure_correlation_id())
 
-    # 세션이 끝나면 SessionState 째 사라지므로, 다음 rep 완성을 기다리며 재시도할 기회가
-    # 더 없다 — 마지막으로 한 번 더 비워본다 (#193 재전송,
-    # feedback-batch-retransmission.md §7). 이 시도도 실패하면 허용되는 손실로 둔다.
-    from app.api.endpoints.frame_common import flush_pending_feedback
-    from app.grpc.session_sender import get_session_sender
 
-    # rep 마다의 전송은 응답 뒤 전송 큐로 나간다(#676) — 그 세션 줄이 다 돌기 전에 완료 보고를 보내면 리포트가 마지막 rep 을
-    # 빠뜨린 채 만들어질 수 있다. 그래서 먼저 기다린다. 상한을 넘기면 기다리지 않고 보낸다(완료 보고를 잃는 쪽이 더 나쁘다).
-    if not get_session_sender().wait_idle(state.session_id, settings.STOP_SEND_DRAIN_TIMEOUT_SEC):
-        logger.warning(
-            "세션 %s 종료 — rep 전송 %d건이 %.0f초 안에 안 끝나 기다리지 않고 완료 보고를 보낸다",
-            state.session_id, get_session_sender().pending(state.session_id), settings.STOP_SEND_DRAIN_TIMEOUT_SEC,
-        )
-        # 줄이 아직 돌고 있다 — 그 작업도 rep 뒤에 같은 피드백 버퍼를 비운다. 여기서 같이 비우면 한 건을 두 번 보내고, 두 스레드가
-        # 번갈아 꺼내다 빈 목록에서 터져 아래 완료 보고까지 못 나갔다(2026-12-25). 남은 피드백은 그 작업에 맡긴다.
-    else:
-        try:
-            flush_pending_feedback(state)
-        except Exception:  # 피드백은 잃어도 되지만 완료 보고는 잃으면 안 된다
-            logger.exception("세션 %s 종료 — 남은 피드백 전송 실패, 완료 보고는 계속한다", state.session_id)
-
+def _complete_kwargs(state) -> dict:
+    """지금까지의 회차로 완료 통보의 값을 만든다."""
     # 🔴 «끝난 뒤의 값» 을 한 번에, 락 안에서 읽는다. /pose 는 프레임을 수락한 뒤 가시성 스킵을 기록하기까지 state_lock 을 쥐고
     # 있는데, 종료 처리가 락 없이 읽으면 accepted_frame_count 만 오른 중간 상태를 볼 수 있다 — 그러면 측정 상태가
     # NOT_FULLY_VISIBLE 이 아니라 NO_REP 으로 나간다(0.1초 지연은 이 겹침을 막지 못한다). 락은 값을 복사하는 동안만 쥐고,
@@ -599,8 +608,7 @@ def _send_complete_analysis(state) -> None:
         # "총 횟수는 정확하고 평균 싱크는 후반 구간 기준"이 된다.
         # (docs/decisions/session-resume-and-ai-state.md §4-0)
 
-    send = functools.partial(
-        spring_client.report_complete_analysis,
+    return dict(
         session_id=state.session_id,
         total_reps=total_reps,
         avg_sync_rate=avg,
@@ -615,6 +623,38 @@ def _send_complete_analysis(state) -> None:
         # 이 세션을 판정한 규칙. 기준값은 세션이 시작·재부착할 때 받은 것이라 도중에 관리자가 바꿔도 달라지지 않는다.
         judgement_rule=judgement_rule(state.sync_good_threshold, state.sync_warn_threshold) if state.judged_by_one_rule else "",
     )
+
+
+def _send_complete_analysis(state) -> None:
+    """완료된 rep들의 통계를 모아 Spring에 CompleteAnalysis 호출."""
+    # gRPC 서버 쓰레드와 다른 컨텍스트라서 작은 지연으로 race 회피
+    time.sleep(0.1)
+
+    # 세션이 끝나면 SessionState 째 사라지므로, 다음 rep 완성을 기다리며 재시도할 기회가
+    # 더 없다 — 마지막으로 한 번 더 비워본다 (#193 재전송,
+    # feedback-batch-retransmission.md §7). 이 시도도 실패하면 허용되는 손실로 둔다.
+    from app.api.endpoints.frame_common import flush_pending_feedback
+    from app.grpc.session_sender import get_session_sender
+
+    # rep 마다의 전송은 응답 뒤 전송 큐로 나간다(#676) — 그 세션 줄이 다 돌기 전에 완료 보고를 보내면 리포트가 마지막 rep 을
+    # 빠뜨린 채 만들어질 수 있다. 그래서 먼저 기다린다. 상한을 넘기면 기다리지 않고 보낸다(완료 보고를 잃는 쪽이 더 나쁘다).
+    if not get_session_sender().wait_idle(state.session_id, settings.STOP_SEND_DRAIN_TIMEOUT_SEC):
+        logger.warning(
+            "세션 %s 종료 — rep 전송 %d건이 %.0f초 안에 안 끝나 기다리지 않고 완료 보고를 보낸다",
+            state.session_id, get_session_sender().pending(state.session_id), settings.STOP_SEND_DRAIN_TIMEOUT_SEC,
+        )
+        # 줄이 아직 돌고 있다 — 그 작업도 rep 뒤에 같은 피드백 버퍼를 비운다. 여기서 같이 비우면 한 건을 두 번 보내고, 두 스레드가
+        # 번갈아 꺼내다 빈 목록에서 터져 아래 완료 보고까지 못 나갔다(2026-12-25). 남은 피드백은 그 작업에 맡긴다.
+    else:
+        try:
+            flush_pending_feedback(state)
+        except Exception:  # 피드백은 잃어도 되지만 완료 보고는 잃으면 안 된다
+            logger.exception("세션 %s 종료 — 남은 피드백 전송 실패, 완료 보고는 계속한다", state.session_id)
+
+    kwargs = _complete_kwargs(state)
+    if get_spool().enabled:
+        _save_complete(state.session_id, kwargs)
+    send = functools.partial(spring_client.report_complete_analysis, **kwargs)
 
     # 못 보낸 회차 좌표가 남아 있으면 완료 통보를 그 뒤로 미룬다. Spring 은 완료된 세션에 온 좌표를 버리고 리포트도 완료 순간의
     # 회차로 만들어서, 먼저 보내면 늦게 도착한 회차가 영영 빠진다(app/grpc/pose_late_retry.py). 이 스레드는 기다리지 않고 풀려난다.

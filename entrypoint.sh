@@ -56,7 +56,7 @@ log() { echo "[entrypoint] $*" >&2; }
 
 start_worker() {
   local i=$1
-  AI_GRPC_PORT="$((GRPC_BASE_PORT + i))" AI_WORKER_COUNT="$WORKER_COUNT" \
+  AI_GRPC_PORT="$((GRPC_BASE_PORT + i))" AI_WORKER_COUNT="$WORKER_COUNT" AI_WORKER_INDEX="$i" \
     uvicorn app.main:app --host 0.0.0.0 --port "$((HTTP_BASE_PORT + i))" &
   WORKER_PID[$i]=$!
   log "워커 $i 기동 pid=$! http=$((HTTP_BASE_PORT + i)) grpc=$((GRPC_BASE_PORT + i))"

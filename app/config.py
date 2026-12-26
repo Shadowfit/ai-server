@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     # 로컬 실측). 그러면 워커당 약 380회차이고, 워커 3개가 다 차도 약 220MiB 다. 운영에서 한도(AI_MEM_LIMIT)와 함께 다시 볼 것.
     POSE_RETRY_MAX_BYTES: int = Field(default=64 * 1024 * 1024, ge=0)
 
+    # 못 보낸 회차 좌표와 완료 통보를 파일로 남길 폴더 — app/grpc/result_spool.py, docs/decisions/ai-result-spool.md. 비면 끈다(메모리만).
+    # 기한은 POSE_RETRY_WINDOW_SEC, 크기 상한은 POSE_RETRY_MAX_BYTES 를 같이 쓴다. 컨테이너를 다시 만들어도 남는 볼륨이어야 한다.
+    AI_SPOOL_DIR: str = ""
+    # 이 프로세스가 몇 번째 워커인가 — entrypoint.sh 가 넘긴다. 워커마다 폴더를 따로 써야 옆 워커가 보내는 중인 것을 또 보내지 않는다.
+    AI_WORKER_INDEX: int = Field(default=0, ge=0)
+    AI_WORKER_COUNT: int = Field(default=1, ge=1)
+
     # DTW 설정
     DTW_WINDOW_SIZE: int = 10  # 비대칭 DTW 에서 사용자 한 점(시간축으로 편 ~12점/초) 사이에 기준이 건너뛸 수 있는 최대 프레임 수
     # 싱크로율 = 100 × exp(−합성 거리(도) / τ), 합성 거리 = 0.6·최저점 무릎 차 + 0.2·최저점 고관절 차 + 0.2·궤적 평균 차

@@ -41,6 +41,9 @@ RUN chmod +x /entrypoint.sh
 # infra/host/deploy.sh 가 이 번호로 소유자를 맞춘다 — 번호를 바꾸면 거기도 같이 바꾼다.
 # HOME=/tmp: 라이브러리 캐시(~/.cache 등)가 쓸 곳. 집 폴더 없는 사용자라 기본값이면 쓰기에 실패한다.
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+# 못 보낸 결과를 남기는 폴더(app/grpc/result_spool.py). 이름 있는 볼륨은 처음 만들어질 때 이 폴더의 소유자를 물려받는다 — 여기서
+# 만들어 두지 않으면 볼륨이 root 소유가 되어 쓰지 못한다.
+RUN install -d -o 10001 -g 10001 -m 700 /var/spool/shadowfit-ai
 ENV HOME=/tmp
 USER 10001:10001
 # 위에서 뺀 패키지가 정말 필요 없는지 빌드에서 확인한다 — 서버는 mediapipe 를 첫 영상 추출 때에야 불러와서, 여기서 안 보면 운영에서 드러난다.

@@ -13,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.config import settings
 from app.grpc.correlation import CorrelationHttpMiddleware, install_log_record_factory
+from app.grpc.result_recovery import recover_saved_results
+from app.grpc.result_spool import get_spool
 from app.grpc.server import grpc_status, run_grpc_server, stop_grpc_server
 from app.middleware.auth import InternalAuthMiddleware
 from app.observability import frame_path, metrics
@@ -35,6 +37,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     # MediaPipe 는 여기서 올리지 않는다 — 쓰는 곳은 기준 영상 추출뿐이고, 그건 별도 프로세스가 한다
     # (app/core/reference_extraction.py). 실시간 프레임의 관절은 앱이 찾는다.
+
+    # 앞 프로세스가 못 보낸 결과를 되살린다. gRPC 를 열기 전이어야 한다(result_recovery.recover_saved_results).
+    try:
+        recover_saved_results()
+    except Exception:  # 되살리기가 실패해도 새 운동은 받아야 한다. 파일은 남아 다음 시작 때 다시 읽는다
+        logger.exception("[보관] 남은 결과를 되살리지 못했다")
 
     # gRPC 서버를 백그라운드 스레드로 함께 실행
     grpc_thread = threading.Thread(
@@ -158,6 +166,9 @@ metrics.bind_rep_send_queue(lambda: _get_session_sender().pending())
 from app.grpc.spring_client import pose_line as _pose_line
 
 metrics.bind_pose_late_retry(_pose_line)
+
+# 파일로 남겨 둔 결과 — 평소 0 이고, 오래된 것이 남으면 Spring 이 받지 못하고 있다.
+metrics.bind_spool(lambda: get_spool().file_count(), lambda: get_spool().oldest_age_sec())
 
 # 프레임 경로 계측 (decisions/ai-receive-path-scaling.md §12). 기본은 꺼져 있다.
 #
