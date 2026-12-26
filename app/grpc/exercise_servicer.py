@@ -22,6 +22,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 import exercise_pb2
 import exercise_pb2_grpc
 from app.config import settings
+from app.core.rule_version import judgement_rule
 from app.core.analyzer_registry import get_rule, resolve_exercise_type, supported_exercise_types
 from app.core.angle_calculator import extract_angles
 from app.core.dtw_calculator import resolve_sync_thresholds
@@ -608,6 +609,8 @@ def _send_complete_analysis(state) -> None:
         # 프레임 입력 방식과 관절 모델 (온디바이스 설계 §6) — Spring 이 세션 행에 남긴다.
         analysis_source=analysis_source,
         pose_model=pose_model,
+        # 이 세션을 판정한 규칙. 기준값은 세션이 시작·재부착할 때 받은 것이라 도중에 관리자가 바꿔도 달라지지 않는다.
+        judgement_rule=judgement_rule(state.sync_good_threshold, state.sync_warn_threshold),
     )
 
     # 못 보낸 회차 좌표가 남아 있으면 완료 통보를 그 뒤로 미룬다. Spring 은 완료된 세션에 온 좌표를 버리고 리포트도 완료 순간의
