@@ -12,7 +12,7 @@
 4. **완료 통보는 잃지 않는다** — 좌표가 끝내 안 가도 정한 시각이 되면 맡아 둔 완료 통보를 내보낸다. 그 순간 좌표를 보내는
    중이면 그 시도 하나(최대 BACKEND_GRPC_TIMEOUT_SECONDS)가 끝난 뒤다.
 
-AI 프로세스가 죽으면 여기 있는 것은 사라진다(메모리). 디스크 보관은 하지 않았다 — 같은 문서.
+AI 프로세스가 죽으면 여기 있는 것은 사라진다(메모리). 파일로 남긴 것(app/grpc/result_spool.py)을 다음 프로세스가 `window` 를 줄여 다시 맡긴다.
 """
 
 from __future__ import annotations
@@ -42,6 +42,11 @@ class _Batch:
     metadata: tuple
     size: int
     deadline: float
+    on_done: Callable[[], None] | None = None  # 보냈든 버렸든 이 묶음이 끝나면 부른다(보관 파일 지우기)
+
+    def done(self) -> None:
+        if self.on_done is not None:
+            self.on_done()
 
 
 @dataclass(eq=False)
@@ -97,11 +102,18 @@ class PoseLateRetry:
             s = self._sessions.get(session_id)
             return s is not None and bool(s.parked)
 
-    def park(self, session_id: int, request, metadata: tuple) -> bool:
-        """묶음을 맡긴다. 못 맡으면 False — 호출자가 유실로 센다."""
-        window = settings.POSE_RETRY_WINDOW_SEC
-        if window <= settings.POSE_RETRY_INTERVAL_SEC:
+    def park(
+        self, session_id: int, request, metadata: tuple, on_done: Callable[[], None] | None = None,
+        window: float | None = None, first_delay: float | None = None,
+    ) -> bool:
+        """묶음을 맡긴다. 못 맡으면 False — 호출자가 유실로 센다(`on_done` 은 부르지 않는다).
+
+        `window` 와 `first_delay` 는 재시작 뒤 되살린 묶음용이다 — 남은 기한만큼만 맡고, 첫 시도는 간격을 다 기다리지 않는다.
+        """
+        if settings.POSE_RETRY_WINDOW_SEC <= settings.POSE_RETRY_INTERVAL_SEC:
             return False  # 꺼져 있거나(0), 다음 시도가 창 안에 못 든다
+        if window is None:
+            window = settings.POSE_RETRY_WINDOW_SEC
         size = request.ByteSize()
         with self._lock:
             if self._bytes + size > settings.POSE_RETRY_MAX_BYTES:
@@ -111,9 +123,9 @@ class PoseLateRetry:
                 )
                 return False
             s = self._sessions.setdefault(session_id, _Session())
-            s.parked.append(_Batch(request, metadata, size, time.monotonic() + window))
+            s.parked.append(_Batch(request, metadata, size, time.monotonic() + window, on_done))
             self._bytes += size
-            if not self._arm(session_id, s):
+            if not self._arm(session_id, s, first_delay):
                 s.parked.pop()
                 self._bytes -= size
                 if not s.waiting() and not s.held:
@@ -153,12 +165,13 @@ class PoseLateRetry:
 
     # ── 안쪽 ─────────────────────────────────────────────────────────────
 
-    def _arm(self, session_id: int, s: _Session) -> bool:
+    def _arm(self, session_id: int, s: _Session, first_delay: float | None = None) -> bool:
         """락을 쥔 채 부른다. 이미 타이머가 있으면 그대로 둔다. 완료 통보의 기한이 간격보다 가까우면 그때 울린다."""
         if s.timer_on:
             return True
         now = time.monotonic()
-        delay = min([settings.POSE_RETRY_INTERVAL_SEC, *(h.until - now for h in s.held if h.until > now)])
+        interval = settings.POSE_RETRY_INTERVAL_SEC if first_delay is None else first_delay
+        delay = min([interval, *(h.until - now for h in s.held if h.until > now)])
         try:
             self._start_timer(delay, self._tick, (session_id,))
         except Exception:
@@ -234,6 +247,7 @@ class PoseLateRetry:
             with self._lock:
                 s.parked.popleft()  # 꺼내는 곳은 이 타이머뿐이라 맨 앞은 여전히 head 다
                 self._bytes -= head.size
+            head.done()
 
     def _drop_expired(self, session_id: int, s: _Session, at: float) -> None:
         """락을 쥔 채 부른다. `at` 시각에 창이 끝나 있을 묶음을 버린다."""
@@ -241,6 +255,8 @@ class PoseLateRetry:
             self._drop_head(session_id, s, "늦은 재시도 창을 다 썼다")
 
     def _drop_head(self, session_id: int, s: _Session, why: str) -> None:
-        self._bytes -= s.parked.popleft().size
+        batch = s.parked.popleft()
+        self._bytes -= batch.size
+        batch.done()
         logger.error("[AI → Spring] PoseData 배치 최종 실패 — 회차 기록이 유실된다 (session=%s): %s", session_id, why)
         metrics.record_callback(_RPC, "exhausted")

@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 
 import grpc
@@ -20,6 +21,7 @@ import exercise_pb2_grpc
 from app.config import settings
 from app.grpc.correlation import correlation_metadata
 from app.grpc.pose_late_retry import PoseLateRetry
+from app.grpc.result_spool import get_spool
 from app.observability import metrics
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ _lock = threading.Lock()
 # CompleteAnalysis 콜백이 실패하면 세션 결과가 영구 유실되므로 재시도한다.
 # 즉시 재시도: 3회 시도, 시도 사이 1s → 3s 백오프. 그래도 안 되면 «느린 재시도»(#799)로 넘어가 COMPLETE_RETRY_WINDOW_SEC 동안
 # COMPLETE_RETRY_INTERVAL_SEC 간격으로 타이머가 다시 보낸다. 그 창도 다 쓰면 ERROR 로그와 exhausted 지표를 남기고 포기 —
-# AI 프로세스가 죽으면 대기 중인 결과도 사라진다(메모리). 그 한계를 넘으려면 별도 영구 큐가 필요하다.
+# AI 프로세스가 죽으면 메모리의 대기 결과는 사라진다. 파일로 남긴 것(app/grpc/result_spool.py)을 다음 프로세스가 이어 보낸다.
 #
 # 🔴 2026-08-23 정정: 여기 「총 worst-case 4초」라고 적혀 있었는데 **그건 틀린 계산이었다**
 #    (#206 결함 A). 호출에 timeout 이 없어 grpc-python 기본값이 None(무한 대기)이었으므로,
@@ -100,7 +102,7 @@ def get_stub() -> exercise_pb2_grpc.ExerciseServiceStub:
 
 
 def report_pose_data_batch(
-    session_id: int, pose_data_list: list[exercise_pb2.PoseDataRequest]
+    session_id: int, pose_data_list: list[exercise_pb2.PoseDataRequest], saved: Path | None = None
 ) -> None:
     """rep 1회 완성 시 Spring에 PoseData 묶음 전송. 실패 시 백오프로 재시도.
 
@@ -123,6 +125,8 @@ def report_pose_data_batch(
 
     3회를 다 써도 버리지 않고 `pose_line` 에 맡겨 늦게 다시 보낸다(app/grpc/pose_late_retry.py). 이미 밀린 묶음이 있는
     세션이면 시도하지 않고 바로 그 뒤에 세운다 — 순서를 지키고, 끊긴 동안 회차마다 전송 스레드를 최대 19초씩 쥐지 않게.
+
+    `saved` 는 이 묶음을 남겨 둔 보관 파일이다. 보냈거나 더 보내지 않기로 하면 지운다.
     """
     request = exercise_pb2.PoseDataBatchRequest(
         session_id=session_id,
@@ -134,7 +138,7 @@ def report_pose_data_batch(
     metadata = call_metadata()
 
     if pose_line.is_parked(session_id):
-        _park_pose_batch(session_id, request, metadata)
+        _park_pose_batch(session_id, request, metadata, saved)
         return
 
     for attempt in range(1, _POSE_BATCH_MAX_ATTEMPTS + 1):
@@ -152,6 +156,7 @@ def report_pose_data_batch(
                 attempt,
             )
             metrics.record_callback("SavePoseDataBatch", "ok")
+            get_spool().remove(saved)
             return
         except grpc.RpcError as e:
             if not _is_retryable(e):
@@ -163,6 +168,7 @@ def report_pose_data_batch(
                     e.details(),
                 )
                 metrics.record_callback("SavePoseDataBatch", "rejected")
+                get_spool().remove(saved)
                 return
             if attempt == _POSE_BATCH_MAX_ATTEMPTS:
                 logger.warning(
@@ -172,7 +178,7 @@ def report_pose_data_batch(
                     attempt,
                     e.details(),
                 )
-                _park_pose_batch(session_id, request, metadata)
+                _park_pose_batch(session_id, request, metadata, saved)
                 return
             backoff = _POSE_BATCH_BACKOFF_SECONDS[attempt - 1]
             logger.warning(
@@ -186,14 +192,15 @@ def report_pose_data_batch(
             time.sleep(backoff)
 
 
-def _park_pose_batch(session_id: int, request, metadata) -> None:
+def _park_pose_batch(session_id: int, request, metadata, saved: Path | None = None) -> None:
     """묶음을 늦은 재시도에 맡긴다. 못 맡으면 여기서 유실이다."""
-    if pose_line.park(session_id, request, metadata):
+    if pose_line.park(session_id, request, metadata, on_done=lambda: get_spool().remove(saved)):
         metrics.record_callback("SavePoseDataBatch", "deferred")
         return
     logger.error("[AI → Spring] PoseData 배치 최종 실패 — 회차 기록이 유실된다 (session=%s)", session_id)
     # 🔴 회차 하나가 사라지는 자리다 (#151). 늦은 재시도가 꺼져 있거나, 메모리 상한을 넘었거나, 타이머를 못 만들었다.
     metrics.record_callback("SavePoseDataBatch", "exhausted")
+    get_spool().remove(saved)  # 완료 통보가 곧 앞질러 가므로 남겨도 쓸모가 없다
 
 
 def _send_pose_once(request, metadata) -> str:
@@ -349,7 +356,7 @@ _ANALYSIS_SOURCE: dict[str | None, int] = {
 }
 
 
-def report_complete_analysis(
+def build_complete_request(
     session_id: int,
     total_reps: int,
     avg_sync_rate: float,
@@ -360,8 +367,8 @@ def report_complete_analysis(
     analysis_source: str | None = None,
     pose_model: str | None = None,
     judgement_rule: str = "",
-) -> None:
-    """최종 분석 결과를 Spring에 콜백. 즉시 재시도(3회) 뒤에도 안 되면 «느린 재시도» 로 넘긴다(#799).
+) -> exercise_pb2.SessionCompleteRequest:
+    """최종 분석 결과 한 건의 요청을 만든다.
 
     `measurement_status` 는 proto `MeasurementStatus` 의 값 이름에서 `MEASUREMENT_` 를 뗀 문자열이다(OK · NO_POSE ·
     NOT_FULLY_VISIBLE · NO_REP) — total_reps 가 0 인 이유를 Spring 이 사용자에게 안내할 수 있게 한다.
@@ -369,7 +376,7 @@ def report_complete_analysis(
     `analysis_source` 는 세션 입력 방식("server" 사진 · "device" 좌표 · None 모름), `pose_model` 은 좌표 입력일 때 앱이
     알린 관절 모델이다(온디바이스 설계 §6, 2026-12-10). `judgement_rule` 은 판정 규칙 이름이다(app/core/rule_version.py).
     """
-    request = exercise_pb2.SessionCompleteRequest(
+    return exercise_pb2.SessionCompleteRequest(
         session_id=session_id,
         total_reps=total_reps,
         avg_sync_rate=avg_sync_rate,
@@ -382,17 +389,28 @@ def report_complete_analysis(
         judgement_rule=judgement_rule,
     )
 
+
+def report_complete_analysis(session_id: int, *args, **kwargs) -> None:
+    """최종 분석 결과를 Spring에 콜백. 즉시 재시도(3회) 뒤에도 안 되면 «느린 재시도» 로 넘긴다(#799). 인자는 `build_complete_request` 와 같다."""
+    deliver_complete(build_complete_request(session_id, *args, **kwargs))
+
+
+def deliver_complete(request, window: float | None = None) -> None:
+    """만들어 둔 완료 통보를 보낸다. `window` 는 느린 재시도를 이어 갈 시간 — 재시작 뒤 되살린 것은 남은 기한만 준다."""
+    session_id = request.session_id
     # 재시도 루프 **밖에서** 한 번만 만든다 — 안에서 만들면 컨텍스트에 id 가 없을 때
     # 매 attempt 마다 새 id 가 발급돼 같은 CompleteAnalysis 의 시도들이 서로 안 묶인다.
     # 느린 재시도도 이 같은 metadata 를 써서 한 호출의 시도들로 묶인다.
     metadata = call_metadata()
 
     if _try_complete(request, metadata, session_id, _COMPLETE_MAX_ATTEMPTS, ok_outcome="ok") != "exhausted":
+        get_spool().remove_complete(session_id)
         return
 
-    window = settings.COMPLETE_RETRY_WINDOW_SEC
+    if window is None:
+        window = settings.COMPLETE_RETRY_WINDOW_SEC
     if window <= 0:
-        _give_up_complete(session_id, "즉시 재시도 소진, 느린 재시도 꺼짐")
+        _give_up_complete(session_id, "즉시 재시도 소진, 느린 재시도가 꺼졌거나 기한이 끝났다")
         return
     # 즉시 재시도(약 19초)는 다 썼다 — 포기하는 대신 타이머로 이어 간다. 풀 워커를 붙잡고 sleep 하지 않는다: 워커 수가 고정이라
     # Spring 이 몇 분 내려가 있는 동안 sleep 하는 워커가 늘면 **다른 세션의 콜백까지** 큐에서 기다리게 된다.
@@ -405,7 +423,7 @@ def report_complete_analysis(
         return
     metrics.record_callback("CompleteAnalysis", "deferred")
     logger.warning(
-        "[AI → Spring] CompleteAnalysis 즉시 재시도 소진 — 최대 %ds 동안 %ds 간격으로 계속 시도한다 (session=%s)",
+        "[AI → Spring] CompleteAnalysis 즉시 재시도 소진 — 최대 %.0fs 동안 %ds 간격으로 계속 시도한다 (session=%s)",
         window,
         settings.COMPLETE_RETRY_INTERVAL_SEC,
         session_id,
@@ -471,6 +489,7 @@ def _give_up_complete(session_id: int, why: str) -> None:
     logger.error("[AI → Spring] CompleteAnalysis 최종 실패 — 결과가 유실된다 (session=%s): %s", session_id, why)
     # 🔴 세션 결과가 영구 유실되는 자리다 — 이 콜백은 세션당 한 번뿐이라 한 건이 곧 «리포트 하나가 없다» 다 (#151).
     metrics.record_callback("CompleteAnalysis", "exhausted")
+    get_spool().remove_complete(session_id)
 
 
 # 타이머 생성을 한 곳에 모은다 — 시험이 즉시 실행·포착으로 바꿔 끼운다(실제 30초를 기다리지 않게).
@@ -510,6 +529,8 @@ def _late_retry_tick(request, metadata, session_id: int, deadline: float) -> Non
             _give_up_complete(session_id, "타이머가 울렸을 때 느린 재시도 창이 이미 끝나 있었다")
         else:
             outcome = _try_complete(request, metadata, session_id, 1, ok_outcome="recovered_late")
+            if outcome != "exhausted":
+                get_spool().remove_complete(session_id)
             if outcome == "exhausted":
                 if _schedule_late_retry(request, metadata, session_id, deadline):
                     metrics.record_callback("CompleteAnalysis", "retried")

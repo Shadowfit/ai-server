@@ -20,7 +20,9 @@ from app.core.analyzer_registry import get_rule
 from app.core.form_checks import is_heel_lifted, is_trunk_folded
 from app.core.squat_analyzer import _torso_tilt_degrees
 from app.grpc import spring_client
+from app.grpc.correlation import ensure_correlation_id
 from app.grpc.correlation import wrap as correlation_wrap
+from app.grpc.result_spool import get_spool
 from app.grpc.session_sender import get_session_sender
 from app.grpc.spring_client import pose_line
 from app.grpc.session_state import PerRepFrame
@@ -73,10 +75,18 @@ def _send_later(session_id: int, fn, /, *args, **kwargs) -> None:
 def _send_pose_batch_later(session_id: int, pose_data_list: list) -> None:
     """회차 묶음을 전송 큐에 세우고, 아직 안 끝난 묶음이 있음을 `pose_line` 에 알린다 — 완료 통보가 앞지르지 않게."""
     send = spring_client.report_pose_data_batch
+    # 줄에 세우기 전에 파일로 남긴다 — 줄에서 기다리거나 재시도하는 사이 AI 가 죽어도 이 회차를 잃지 않게(app/grpc/result_spool.py).
+    spool = get_spool()
+    saved = None
+    if spool.enabled:
+        saved = spool.save_pose(
+            session_id, exercise_pb2.PoseDataBatchRequest(session_id=session_id, pose_data=pose_data_list),
+            ensure_correlation_id())
+    args = (session_id, pose_data_list) if saved is None else (session_id, pose_data_list, saved)
 
     def job() -> None:
         try:
-            send(session_id, pose_data_list)
+            send(*args)
         finally:
             pose_line.settle(session_id)
 

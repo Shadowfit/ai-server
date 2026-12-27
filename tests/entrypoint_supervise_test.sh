@@ -24,6 +24,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo $$ > "$FAKE_STATE/pid_$port"
+echo "${AI_WORKER_INDEX:-없음}" > "$FAKE_STATE/index_$port"
 echo "start $port $$" >> "$FAKE_STATE/events"
 if [ -e "$FAKE_STATE/die_$port" ]; then exit 3; fi
 trap 'echo "term $port $$" >> "$FAKE_STATE/events"; exit 0' TERM
@@ -72,6 +73,8 @@ if wait_until 5 all_up "$S"; then
   else
     fail "나머지 워커가 바뀌었거나 죽었다"
   fi
+  # 다시 뜬 워커가 제 번호를 받아야 앞 프로세스가 남긴 결과 폴더를 찾는다(app/grpc/result_spool.py)
+  if [ "$(cat "$S"/index_800[012] | tr '\n' ' ')" = "0 1 2 " ]; then ok "워커마다 제 번호를 받았다"; else fail "워커 번호가 다르다"; fi
   if alive "$E"; then ok "entrypoint 는 계속 돈다"; else fail "entrypoint 가 끝났다"; fi
 else
   fail "워커 3개가 뜨지 않았다"

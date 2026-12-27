@@ -121,6 +121,29 @@ def bind_pose_late_retry(line) -> None:
     pose_late_pending_bytes.set_function(line.parked_bytes)
 
 
+# 파일 보관 (app/grpc/result_spool.py). 파일은 Spring 이 받으면 바로 지워지므로 평소 0 이다.
+spool_files = Gauge("shadowfit_ai_spool_files", "Spring 이 아직 받지 않아 파일로 남아 있는 좌표 묶음·완료 통보 수")
+spool_oldest_age_seconds = Gauge("shadowfit_ai_spool_oldest_age_seconds", "남아 있는 보관 파일 중 가장 오래된 것의 나이")
+spool_events_total = Counter(
+    "shadowfit_ai_spool_events",
+    "보관 파일에 일어난 일. recovered=재시작 뒤 되살림 · expired=기한이 지나 버림 · save_failed=저장 못 함 · "
+    "corrupt=읽지 못해 버림 · unavailable=시작할 때 폴더를 쓸 수 없음",
+    ["event"],
+)
+
+
+def record_spool(event: str) -> None:
+    try:
+        spool_events_total.labels(event=event).inc()
+    except Exception:  # pragma: no cover - 계측이 본 경로를 깨뜨리지 않는다
+        pass
+
+
+def bind_spool(count_fn, age_fn) -> None:
+    spool_files.set_function(count_fn)
+    spool_oldest_age_seconds.set_function(age_fn)
+
+
 # CompleteAnalysis 콜백 풀 상태 (#614). 스레드 수는 상한이 있고 큐는 없다 — «쌓이고 있다» 는
 # 이 게이지로만 보인다. pending 이 workers 를 계속 넘으면 Spring 쪽이 느린 것이다.
 complete_callback_pending = Gauge(
