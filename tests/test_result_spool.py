@@ -198,6 +198,7 @@ class _Rig:
         for module in (spring_client, exercise_servicer, exercise_servicer_frame_common()):
             self.monkeypatch.setattr(module, "pose_line", line)
         self.monkeypatch.setattr(result_spool, "_spool", ResultSpool(self.root))
+        self.monkeypatch.setattr(get_registry(), "_recently_stopped", {})   # 다른 시험이 종료한 같은 번호도 여기 남아 있다
         return result_recovery.recover_saved_results()
 
     def fire(self) -> None:
