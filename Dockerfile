@@ -9,13 +9,13 @@ COPY ai-server/requirements.txt .
 #   opencv-contrib-python: opencv-python-headless 와 같은 cv2 폴더에 겹쳐 깔린다. headless 하나면 된다.
 #   sentencepiece·sounddevice(와 그 하위 cffi·pycparser): mediapipe 의 글·소리 기능만 쓴다.
 # 우리가 적었지만 서버가 실행 중에 안 쓰는 것도 뺀다.
-#   httpx(와 httpcore·certifi): scripts/ 와 시험만 쓴다. python-multipart: 파일·폼을 받는 API 가 없다.
+#   python-multipart: 파일·폼을 받는 API 가 없다.
 #   watchfiles·websockets: uvicorn[standard] 가 가져온다. --reload 와 웹소켓을 쓰지 않는다.
 #   grpcio·grpcio-tools(와 setuptools): 아래에서 코드를 만들 때만 쓴다. 그래서 /install 밖에 따로 깐다.
 # 고정 목록(requirements.txt)은 그대로 두고 설치할 때만 거른다. 목록에 모든 하위 의존성이 적혀 있어 --no-deps 로 빠지는 것은 없다.
 # 뺄 이름이 목록에서 사라지면(mediapipe 를 올리는 날) awk 가 실패해 빌드가 멈춘다.
 RUN awk -v drop="jax jaxlib ml-dtypes opt-einsum scipy opencv-contrib-python \
-      sentencepiece sounddevice cffi pycparser httpx httpcore certifi python-multipart watchfiles websockets \
+      sentencepiece sounddevice cffi pycparser python-multipart watchfiles websockets \
       grpcio grpcio-tools setuptools" \
       'BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) d[a[i]] = 1 } \
        /^[A-Za-z0-9]/ { split($0, p, "=="); skip = (p[1] in d); if (skip) hit++ } \
