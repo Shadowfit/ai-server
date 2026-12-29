@@ -13,14 +13,14 @@ from __future__ import annotations
 import os
 import threading
 import time
-from concurrent import futures
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-import grpc
+from app.grpc import transport as grpc
+import httpx
 import pytest
 
 import exercise_pb2
-import exercise_pb2_grpc
 from app.api.endpoints import frame_common
 from app.config import settings
 from app.grpc import exercise_servicer, session_sender, spring_client
@@ -34,7 +34,7 @@ REPS_IN_OUTAGE = 12          # 4초마다 한 번 → 48초. 나머지 12초는 
 FRAMES_PER_REP = 5
 
 
-class _FakeSpring(exercise_pb2_grpc.ExerciseServiceServicer):
+class _FakeSpring:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.rows: dict[tuple, bool] = {}
@@ -83,6 +83,27 @@ class _FakeSpring(exercise_pb2_grpc.ExerciseServiceServicer):
         return exercise_pb2.SessionCompleteResponse()
 
 
+_CALLS = {
+    "/internal/ai/pose-batch": (exercise_pb2.PoseDataBatchRequest, "SavePoseDataBatch"),
+    "/internal/ai/complete": (exercise_pb2.SessionCompleteRequest, "CompleteAnalysis"),
+}
+
+
+class _Context:
+    """호출자가 아직 기다리는가 — 끊김(hang)이 풀리거나 서버가 내려가면 더 붙잡지 않는다."""
+
+    def __init__(self, spring: _FakeSpring, down: threading.Event) -> None:
+        self._spring, self._down = spring, down
+
+    def is_active(self) -> bool:
+        return self._spring.hang.is_set() and not self._down.is_set()
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
 class _Backend:
     """내렸다 올릴 수 있는 백엔드. 같은 포트로 다시 뜨고 저장된 내용은 남는다(DB 처럼)."""
 
@@ -90,26 +111,51 @@ class _Backend:
         self.spring = _FakeSpring()
         self.port = 0
         self._server = None
+        self._down = threading.Event()
         self.up()
 
     def up(self) -> None:
-        self._server = grpc.server(futures.ThreadPoolExecutor(max_workers=32))
-        exercise_pb2_grpc.add_ExerciseServiceServicer_to_server(self.spring, self._server)
-        self.port = self._server.add_insecure_port(f"127.0.0.1:{self.port}")
-        self._server.start()
+        spring, down = self.spring, threading.Event()
+        self._down = down
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                request_type, name = _CALLS[self.path]
+                request = request_type.FromString(self.rfile.read(int(self.headers["Content-Length"])))
+                body = getattr(spring, name)(request, _Context(spring, down)).SerializeToString()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:  # 호출자가 이미 끊었다
+                    pass
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self._server = _Server(("127.0.0.1", self.port), Handler)
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def down(self) -> None:
-        self._server.stop(0).wait()
+        self._down.set()
+        self._server.shutdown()
+        self._server.server_close()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
 
 
 @pytest.fixture
 def backend(monkeypatch):
     b = _Backend()
-    channel = grpc.insecure_channel(f"127.0.0.1:{b.port}")
-    stub = exercise_pb2_grpc.ExerciseServiceStub(channel)
+    client = httpx.Client(base_url=b.url, trust_env=False)
+    stub = grpc.BackendStub(client)
     monkeypatch.setattr(spring_client, "get_stub", lambda: stub)
     # 운영 값을 같은 비율로 줄인다
-    monkeypatch.setattr(settings, "BACKEND_GRPC_TIMEOUT_SECONDS", 5.0 * SCALE)
+    monkeypatch.setattr(settings, "BACKEND_RPC_TIMEOUT_SECONDS", 5.0 * SCALE)
     monkeypatch.setattr(settings, "STOP_SEND_DRAIN_TIMEOUT_SEC", 30.0 * SCALE)
     monkeypatch.setattr(settings, "COMPLETE_RETRY_WINDOW_SEC", 600 * SCALE)
     monkeypatch.setattr(settings, "COMPLETE_RETRY_INTERVAL_SEC", 30 * SCALE)
@@ -124,7 +170,7 @@ def backend(monkeypatch):
     yield b
     b.spring.hang.clear()
     b.down()
-    channel.close()
+    client.close()
 
 
 def _rep(state: SessionState, n: int) -> None:

@@ -22,7 +22,7 @@ import logging
 from unittest import mock
 from unittest.mock import Mock
 
-import grpc
+from app.grpc import transport as grpc
 import pytest
 
 import exercise_pb2
@@ -326,7 +326,7 @@ def test_send_rejected_attempt_는_요청_필드와_데드라인을_싣는다():
         pytest.approx((61.5, 104.2, 12.3, 5.12))
     assert request.joint_coordinates == "[]"
     # 🔴 None 이면 무한 대기 — pose 배치와 같은 데드라인이 실려야 한다(#206)
-    assert kwargs["timeout"] == settings.BACKEND_GRPC_TIMEOUT_SECONDS
+    assert kwargs["timeout"] == settings.BACKEND_RPC_TIMEOUT_SECONDS
     assert kwargs["metadata"]
 
 

@@ -9,7 +9,7 @@
 #
 # ── 산출물이 왜 ai-server/ 루트인가 ──────────────────────────────────────────
 # 아래 protoc 호출이 `-I ../proto` 를 쓴다. 그러면 protoc 가 보는 파일 이름이
-# `exercise.proto`(경로 없음)가 되고, 생성된 exercise_pb2_grpc.py 내부의 import 가
+# `exercise.proto`(경로 없음)가 되고, 생성 파일끼리 참조하면 그 import 가
 # **bare** 로 나온다:
 #
 #     import exercise_pb2 as exercise__pb2
@@ -57,18 +57,17 @@ echo "생성기: $("$PY" -c "import grpc_tools, google.protobuf as p; print('grp
 "$PY" -m grpc_tools.protoc \
     -I "$PROTO_DIR" \
     --python_out="$OUT_DIR" \
-    --grpc_python_out="$OUT_DIR" \
     "$PROTO_FILE"
 
 echo "생성됨:"
-ls -1 exercise_pb2.py exercise_pb2_grpc.py
+ls -1 exercise_pb2.py
 
 # 생성물이 실제로 루트를 집는지 확인한다. 이 스크립트가 지키려는 것이 바로 그 규약이라,
 # 「만들었다」가 아니라 「그 이름이 여기로 해석된다」를 봐야 한다.
 "$PY" - <<'PY'
 import importlib.util, sys
 bad = False
-for name in ("exercise_pb2", "exercise_pb2_grpc"):
+for name in ("exercise_pb2",):
     spec = importlib.util.find_spec(name)   # import 를 실행하지 않는다
     origin = spec.origin if spec else None
     print(f"  {name} -> {origin}")

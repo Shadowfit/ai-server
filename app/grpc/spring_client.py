@@ -13,12 +13,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-import grpc
 from google.protobuf.timestamp_pb2 import Timestamp
 
 import exercise_pb2
-import exercise_pb2_grpc
 from app.config import settings
+from app.grpc import transport as grpc
 from app.grpc.correlation import correlation_metadata
 from app.grpc.pose_late_retry import PoseLateRetry
 from app.grpc.result_spool import get_spool
@@ -26,9 +25,6 @@ from app.observability import metrics
 
 logger = logging.getLogger(__name__)
 
-_channel: grpc.Channel | None = None
-_stub: exercise_pb2_grpc.ExerciseServiceStub | None = None
-_lock = threading.Lock()
 
 # CompleteAnalysis 콜백이 실패하면 세션 결과가 영구 유실되므로 재시도한다.
 # 즉시 재시도: 3회 시도, 시도 사이 1s → 3s 백오프. 그래도 안 되면 «느린 재시도»(#799)로 넘어가 COMPLETE_RETRY_WINDOW_SEC 동안
@@ -39,7 +35,7 @@ _lock = threading.Lock()
 #    (#206 결함 A). 호출에 timeout 이 없어 grpc-python 기본값이 None(무한 대기)이었으므로,
 #    Spring 이 hang 하면 첫 시도가 영영 안 끝나고 **재시도 루프는 한 번도 안 돈다.**
 #    「결과가 영구 유실되므로 재시도한다」가 정작 그 유실 시나리오에서 발동하지 않는 구조였다.
-#    이제 호출마다 데드라인을 건다(settings.BACKEND_GRPC_TIMEOUT_SECONDS, 기본 5초).
+#    이제 호출마다 데드라인을 건다(settings.BACKEND_RPC_TIMEOUT_SECONDS, 기본 5초).
 #    그래서 실제 상한은 **3 × 데드라인 + 백오프 4초 = 최대 19초**다 — 4초가 아니다.
 _COMPLETE_MAX_ATTEMPTS = 3
 _COMPLETE_BACKOFF_SECONDS = (1.0, 3.0)
@@ -91,14 +87,9 @@ def call_metadata() -> tuple[tuple[str, str], ...]:
     return auth_metadata() + correlation_metadata()
 
 
-def get_stub() -> exercise_pb2_grpc.ExerciseServiceStub:
-    global _channel, _stub
-    with _lock:
-        if _stub is None:
-            _channel = grpc.insecure_channel(settings.BACKEND_GRPC_ADDRESS)
-            _stub = exercise_pb2_grpc.ExerciseServiceStub(_channel)
-            logger.info("Spring gRPC 채널 생성: %s", settings.BACKEND_GRPC_ADDRESS)
-        return _stub
+def get_stub() -> grpc.BackendStub:
+    """시험이 바꿔 끼우는 자리."""
+    return grpc.backend_stub()
 
 
 def report_pose_data_batch(
@@ -146,7 +137,7 @@ def report_pose_data_batch(
             response = get_stub().SavePoseDataBatch(
                 request,
                 metadata=metadata,
-                timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS,
+                timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS,
             )
             logger.info(
                 "[AI → Spring] PoseData 배치 전송 (session=%s, count=%d, success=%s, attempt=%d)",
@@ -206,7 +197,7 @@ def _park_pose_batch(session_id: int, request, metadata, saved: Path | None = No
 def _send_pose_once(request, metadata) -> str:
     """늦은 재시도의 시도 한 번 — 대기 없이 결과만 돌려준다. "ok" · "rejected"(영구 실패) · "exhausted"(다음에 다시)."""
     try:
-        get_stub().SavePoseDataBatch(request, metadata=metadata, timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS)
+        get_stub().SavePoseDataBatch(request, metadata=metadata, timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS)
     except grpc.RpcError as e:
         if _is_retryable(e):
             logger.warning(
@@ -246,7 +237,7 @@ def send_rejected_attempt(
     인정 반복과 같은 식으로 매긴 싱크로율. Spring 은 이것을 리포트에만 쓰고 횟수·세트에는 넣지 않는다.
 
     전송 정책은 report_pose_data_batch 를 그대로 따른다 — 3회 · 1s → 3s 백오프 · 호출마다 데드라인
-    (BACKEND_GRPC_TIMEOUT_SECONDS) · 영구 실패 코드는 재시도 없이 버린다. 실패하면 리포트에서 그 시도가 통째로
+    (BACKEND_RPC_TIMEOUT_SECONDS) · 영구 실패 코드는 재시도 없이 버린다. 실패하면 리포트에서 그 시도가 통째로
     사라진다는 점이 pose 배치와 같아서다. 재전송 중복은 수신측이 (session_id, attempt_number) 로 흡수한다.
 
     🔴 **던지지 않는다.** 실시간 프레임 요청 안(세션 락 밖)에서 불리므로 여기서 예외가 나면 그 프레임 응답이 깨진다.
@@ -284,7 +275,7 @@ def send_rejected_attempt(
             response = get_stub().SaveRejectedAttempt(
                 request,
                 metadata=metadata,
-                timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS,
+                timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS,
             )
             logger.info(
                 "[AI → Spring] 미인정 시도 전송 (session=%s, no=%d, reason=%s, sync_rate=%.2f, success=%s, attempt=%d)",
@@ -441,7 +432,7 @@ def _try_complete(request, metadata, session_id: int, max_attempts: int, ok_outc
             response = get_stub().CompleteAnalysis(
                 request,
                 metadata=metadata,
-                timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS,
+                timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS,
             )
             logger.info(
                 "[AI → Spring] CompleteAnalysis 성공 (session=%s, status=%s, attempt=%d, outcome=%s)",
@@ -613,7 +604,7 @@ def report_feedback_batch(
         response = get_stub().ReportFeedbackBatch(
             request,
             metadata=call_metadata(),
-            timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS,
+            timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS,
         )
         logger.info(
             "[AI → Spring] 피드백 배치 전송 (session=%s, set=%d, final=%s, sent=%d, saved=%d)",
@@ -669,7 +660,7 @@ def send_reference_failure(exercise_id: int, message: str) -> bool:
     보여줄 한국어 사유를 싣는다 — «error_message 가 있고 좌표가 비었다» = 추출 실패. 예전엔 실패가
     AI 로그에만 남아 관리자 화면에서는 «접수됨» 뒤로 아무 일도 안 일어난 것처럼 보였다.
 
-    전송 정책은 send_reference_poses 와 같다 — 호출 1회 · 데드라인 BACKEND_GRPC_TIMEOUT_SECONDS · 재시도 없음.
+    전송 정책은 send_reference_poses 와 같다 — 호출 1회 · 데드라인 BACKEND_RPC_TIMEOUT_SECONDS · 재시도 없음.
     """
     request = exercise_pb2.ExtractRequest(
         exercise_id=exercise_id,
@@ -685,7 +676,7 @@ def _send_extract_callback(request: exercise_pb2.ExtractRequest, what: str) -> b
         response = get_stub().ExtractReferenceData(
             request,
             metadata=call_metadata(),
-            timeout=settings.BACKEND_GRPC_TIMEOUT_SECONDS,
+            timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS,
         )
         logger.info("[AI → Spring] %s — success=%s", what, response.success)
         metrics.record_callback("ExtractReferenceData", "ok")

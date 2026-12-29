@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-import grpc
+from app.grpc import transport as grpc
 
 import exercise_pb2
 from app.core.analyzer_registry import (

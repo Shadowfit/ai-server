@@ -16,11 +16,9 @@ import time
 
 from pydantic_core import from_json
 
-import grpc
 from google.protobuf.timestamp_pb2 import Timestamp
 
 import exercise_pb2
-import exercise_pb2_grpc
 from app.config import settings
 from app.core.rule_version import judgement_rule
 from app.core.analyzer_registry import get_rule, resolve_exercise_type, supported_exercise_types
@@ -28,6 +26,7 @@ from app.core.angle_calculator import extract_angles
 from app.core.dtw_calculator import resolve_sync_thresholds
 from app.grpc import spring_client
 from app.core.reference_extraction import REFERENCE_MSG_UNEXPECTED_PREFIX, ReferenceExtractionError
+from app.grpc import transport as grpc
 from app.grpc.callback_pool import CallbackPool
 from app.grpc.correlation import ensure_correlation_id
 from app.grpc.correlation import wrap as correlation_wrap
@@ -101,7 +100,7 @@ def _resolve_request_sync_thresholds(request, session_id: int, where: str) -> tu
     return good, warn
 
 
-class ExerciseServicer(exercise_pb2_grpc.ExerciseServiceServicer):
+class ExerciseServicer:
 
     def StartAnalysis(self, request, context):
         """[Spring → FastAPI] 운동 분석 세션 시작."""

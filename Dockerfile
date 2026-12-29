@@ -1,4 +1,4 @@
-# 설치와 gRPC 코드 생성은 이 단계에서 끝낸다 — 생성기(grpcio-tools)는 실행할 때 쓰지 않아 최종 이미지에 넣지 않는다.
+# 설치와 protobuf 코드 생성은 이 단계에서 끝낸다 — 생성기(grpcio-tools)는 실행할 때 쓰지 않아 최종 이미지에 넣지 않는다.
 FROM python:3.12-slim AS builder
 WORKDIR /build
 # requirements.txt 는 requirements.in 을 정확한 버전 + 해시로 푼 고정본이다(§1-27, scripts/lock_requirements.sh).
@@ -11,12 +11,12 @@ COPY ai-server/requirements.txt .
 # 우리가 적었지만 서버가 실행 중에 안 쓰는 것도 뺀다.
 #   httpx(와 httpcore·certifi): scripts/ 와 시험만 쓴다. python-multipart: 파일·폼을 받는 API 가 없다.
 #   watchfiles·websockets: uvicorn[standard] 가 가져온다. --reload 와 웹소켓을 쓰지 않는다.
-#   grpcio-tools(와 setuptools): 아래에서 코드를 만들 때만 쓴다. 그래서 /install 밖에 따로 깐다.
+#   grpcio·grpcio-tools(와 setuptools): 아래에서 코드를 만들 때만 쓴다. 그래서 /install 밖에 따로 깐다.
 # 고정 목록(requirements.txt)은 그대로 두고 설치할 때만 거른다. 목록에 모든 하위 의존성이 적혀 있어 --no-deps 로 빠지는 것은 없다.
 # 뺄 이름이 목록에서 사라지면(mediapipe 를 올리는 날) awk 가 실패해 빌드가 멈춘다.
 RUN awk -v drop="jax jaxlib ml-dtypes opt-einsum scipy opencv-contrib-python \
       sentencepiece sounddevice cffi pycparser httpx httpcore certifi python-multipart watchfiles websockets \
-      grpcio-tools setuptools" \
+      grpcio grpcio-tools setuptools" \
       'BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) d[a[i]] = 1 } \
        /^[A-Za-z0-9]/ { split($0, p, "=="); skip = (p[1] in d); if (skip) hit++ } \
        !skip { print } END { if (hit != n) exit 1 }' requirements.txt > /tmp/requirements.image.txt && \
@@ -30,7 +30,7 @@ RUN awk -v want="grpcio-tools setuptools grpcio protobuf typing-extensions" \
 # 커밋된 exercise_pb2*.py 를 쓰지 않고 이미지에서 다시 생성한다 — 계약 원본이 진실이다.
 # (커밋본은 로컬 실행·pytest 용이고, CI 가 원본에서 재생성한 것과 같은지 검사한다)
 COPY proto/ /proto/
-RUN mkdir /gen && python -m grpc_tools.protoc -I/proto --python_out=/gen --grpc_python_out=/gen /proto/exercise.proto
+RUN mkdir /gen && python -m grpc_tools.protoc -I/proto --python_out=/gen /proto/exercise.proto
 
 FROM python:3.12-slim
 
@@ -44,11 +44,11 @@ RUN apt-get update && \
 COPY --from=builder /install/ /usr/local/
 
 # 빌드 컨텍스트는 저장소 루트다(compose: context: . / dockerfile: ai-server/Dockerfile) —
-# gRPC 계약 proto/exercise.proto 가 backend 와 한 벌이라 서비스 폴더 밖에 있다.
+# 메시지 계약 proto/exercise.proto 가 backend 와 한 벌이라 서비스 폴더 밖에 있다.
 COPY ai-server/ .
 COPY --from=builder /gen/ .
 
-EXPOSE 8000 8001 8002 8585 8586 8587
+EXPOSE 8000 8001 8002
 
 # 3개 워커를 각자 다른 포트로 띄운다 (entrypoint.sh 참고 — SO_REUSEPORT 공유 포트는 세션별 sticky routing이 안 됨, 2026-08-26 실측)
 COPY ai-server/entrypoint.sh /entrypoint.sh

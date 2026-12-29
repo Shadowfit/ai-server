@@ -17,7 +17,7 @@ import threading
 import time
 from unittest import mock
 
-import grpc
+from app.grpc import transport as grpc
 from prometheus_client import REGISTRY
 
 from app.config import settings
@@ -206,7 +206,7 @@ def test_느린_시도도_같은_요청과_메타데이터를_다시_보낸다(m
     late_req, late_kwargs = h.calls[-1]
     assert late_req == first_req and late_req.session_id == 42 and late_req.total_reps == 7
     assert late_kwargs["metadata"] == first_kwargs["metadata"]
-    assert late_kwargs["timeout"] == settings.BACKEND_GRPC_TIMEOUT_SECONDS    # 느린 시도에도 데드라인이 실린다
+    assert late_kwargs["timeout"] == settings.BACKEND_RPC_TIMEOUT_SECONDS    # 느린 시도에도 데드라인이 실린다
 
 
 def test_실제_타이머로_Spring_이_돌아오면_결과가_되살아난다(monkeypatch):
