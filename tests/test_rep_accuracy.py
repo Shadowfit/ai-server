@@ -55,8 +55,9 @@ class RepAccuracyTest(unittest.TestCase):
         cases = [ra.Case("a", ra.DATA, True, "side", 5, "eval"), ra.Case("b", ra.DATA, True, "side", 3, "eval")]
         self.assertEqual(ra.score(cases, {"a": {"15": 5, "5": 4}, "b": {"15": 4}, "dev": {"15": 0}}), (2, 3, 1, 2))
         # 두 묶음이 다 비어 있지 않고, 직접 찍어 고치는 데 쓴 영상은 평가용에 없다.
+        # «같음» 이 아니라 «포함» — 평가용을 보고 기준을 고치면 그 영상도 개발용으로 옮긴다.
         splits = {c.clip: c.split for c in ra.load_cases()}
-        self.assertEqual({c for c, s in splits.items() if s == "dev"}, {"normal_01", "normal_02", "shallow_01", "side_01"})
+        self.assertLessEqual({"normal_01", "normal_02", "shallow_01", "side_01"}, {c for c, s in splits.items() if s == "dev"})
         self.assertIn("eval", splits.values())
 
     def test_verdict(self) -> None:
