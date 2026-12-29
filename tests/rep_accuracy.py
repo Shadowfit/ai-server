@@ -54,13 +54,22 @@ class Case:
     supported: bool
     view: str
     truth: int
+    # "dev" = 그 영상의 결과를 보고 횟수 세는 기준을 고쳤다. "eval" = 고치는 데 쓴 적이 없다.
+    split: str = "eval"
+
+
+SPLITS = {"eval": "평가용", "dev": "개발용"}
 
 
 @lru_cache(maxsize=None)
 def load_cases() -> tuple[Case, ...]:
     with (DATA / "cases.csv").open(encoding="utf-8", newline="") as f:
-        return tuple(Case(r["clip"], (DATA / r["recording"]).resolve(), r["supported"] == "yes", r["view"],
-                          int(r["truth"])) for r in csv.DictReader(f))
+        cases = tuple(Case(r["clip"], (DATA / r["recording"]).resolve(), r["supported"] == "yes", r["view"],
+                           int(r["truth"]), r["set"]) for r in csv.DictReader(f))
+    for c in cases:
+        if c.split not in SPLITS:
+            raise ValueError(f"{c.clip}: cases.csv 의 set 은 dev 나 eval 이어야 한다 — {c.split!r}")
+    return cases
 
 
 @lru_cache(maxsize=None)
@@ -153,17 +162,38 @@ def load_baseline() -> dict[str, dict[str, int]]:
     return json.loads(BASELINE.read_text(encoding="utf-8"))
 
 
+def score(cases: Sequence[Case], now: dict[str, dict[str, int]]) -> tuple[int, int, int, int]:
+    """(영상 수, 판 수, 정확한 판 수, 오차 합). 판 = 영상 하나를 표본 속도 하나로 센 것."""
+    runs = [(c.truth, n) for c in cases for n in now[c.clip].values()]
+    return len(cases), len(runs), sum(n == t for t, n in runs), sum(abs(n - t) for t, n in runs)
+
+
+def summary(now: dict[str, dict[str, int]]) -> list[str]:
+    """개발용을 섞지 않은 평가용 정확도를 따로 낸다."""
+    def row(label: str, cases: list[Case]) -> str:
+        return "| {} | {} | {} | {} | {} |".format(label, *score(cases, now))
+
+    head = ["| 구분 | 영상 | 판 | 정확 | 오차 합 |", "|---|---:|---:|---:|---:|"]
+    cases = load_cases()
+    lines = head + [row(title, [c for c in cases if c.split == split]) for split, title in SPLITS.items()]
+    for split, title in SPLITS.items():
+        views = sorted({c.view for c in cases if c.split == split})
+        lines += ["", f"**{title} · 촬영 방향별**", "", *head,
+                  *(row(v, [c for c in cases if c.split == split and c.view == v]) for v in views)]
+    return lines + [""]
+
+
 def markdown(now: dict[str, dict[str, int]], base: dict[str, dict[str, int]] | None) -> str:
-    lines = ["## 스쿼트 횟수 정확도", ""]
+    lines = ["## 스쿼트 횟수 정확도", "", *summary(now)]
     for supported, title in ((True, "촬영 안내를 따른 영상"), (False, "안내를 벗어난 영상")):
         rows = [(c, r, now[c.clip][r]) for c in load_cases() if c.supported == supported for r in rates(c)]
         exact = sum(n == c.truth for c, _, n in rows)
         lines += [f"**{title}** — {len(rows)}판 중 {exact}판 정확, 오차 합 {sum(abs(n - c.truth) for c, _, n in rows)}회",
-                  "", "| 영상 | 방향 | 초당 장수 | 정답 | 지금 | 기준 대비 |", "|---|---|---:|---:|---:|---|"]
+                  "", "| 영상 | 구분 | 방향 | 초당 장수 | 정답 | 지금 | 기준 대비 |", "|---|---|---|---:|---:|---:|---|"]
         for c, r, n in rows:
             before = (base or {}).get(c.clip, {}).get(r)
             change = "새 영상" if before is None else verdict(c.truth, before, n)
-            lines.append(f"| {c.clip} | {c.view} | {r} | {c.truth} | {n} | "
+            lines.append(f"| {c.clip} | {SPLITS[c.split]} | {c.view} | {r} | {c.truth} | {n} | "
                          f"{change if before in (None, n) else f'**{change}** ({before} → {n})'} |")
         lines.append("")
     lines.append("영상이 적어 «정확도 몇 %» 로 읽지 않는다. 앞뒤 비교용이다.")

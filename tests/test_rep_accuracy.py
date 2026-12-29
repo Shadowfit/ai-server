@@ -51,6 +51,14 @@ class RepAccuracyTest(unittest.TestCase):
                 told = [e.feedback_type for e in ra.replay(clip, rate)[1] if e.type == "REP_COMPLETED"]
                 self.assertEqual(told, ["TRUNK_FOLD"] * 4 + [None] * 2)
 
+    def test_eval_is_scored_apart_from_dev(self) -> None:
+        cases = [ra.Case("a", ra.DATA, True, "side", 5, "eval"), ra.Case("b", ra.DATA, True, "side", 3, "eval")]
+        self.assertEqual(ra.score(cases, {"a": {"15": 5, "5": 4}, "b": {"15": 4}, "dev": {"15": 0}}), (2, 3, 1, 2))
+        # 두 묶음이 다 비어 있지 않고, 직접 찍어 고치는 데 쓴 영상은 평가용에 없다.
+        splits = {c.clip: c.split for c in ra.load_cases()}
+        self.assertEqual({c for c, s in splits.items() if s == "dev"}, {"normal_01", "normal_02", "shallow_01", "side_01"})
+        self.assertIn("eval", splits.values())
+
     def test_verdict(self) -> None:
         for truth, before, now, expected in ((5, 5, 5, "같음"), (5, 3, 4, "나아짐"), (5, 4, 3, "나빠짐"), (0, 0, 1, "나빠짐"),
                                              (5, 4, 6, "나빠짐"), (5, 5, 6, "나빠짐")):
