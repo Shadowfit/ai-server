@@ -1,5 +1,7 @@
 """Repetition boundaries that cannot be inferred from the final count alone."""
 
+import pytest
+
 from app.core.squat_analyzer import analyze_squat_frames
 from app.core.squat_counter import SquatCounter, observe_squat
 from app.core.reference_builder import _segment_reps
@@ -60,8 +62,38 @@ def test_squat_depth_feedback_is_emitted_once_per_completed_rep():
 
 def test_lost_tracking_aborts_only_the_inflight_rep():
     rep = [_frame(175)] * 3 + [_frame(85)] * 4 + [_frame(175)] * 4
-    counter = _run(rep + [_frame(85)] * 3 + [None] + [_frame(175)] * 4)
+    counter = _run(rep + [_frame(85)] * 3 + [None] * 3 + [_frame(175)] * 4)
     assert counter.rep_count == 1
+
+
+def _lost_at_the_bottom(seconds, fps=15, lost=None):
+    """바닥에서 seconds 동안 놓친 뒤 일어나는 한 회. 놓친 시간은 바닥에 더해진다."""
+    n = round(seconds * fps)
+    return _run([_frame(175)] * fps + [_frame(85)] * (fps // 2) + [lost] * n + [_frame(85)] * (fps // 3)
+                + [_frame(175)] * fps, fps=fps)
+
+
+@pytest.mark.parametrize("fps", [15, 5, 2])
+def test_one_lost_frame_keeps_the_rep_at_any_speed(fps):
+    seq = [_frame(175)] * (2 * fps) + [_frame(85)] * fps + [None] + [_frame(85)] * fps + [_frame(175)] * (2 * fps)
+    assert _run(seq, fps=fps).rep_count == 1
+
+
+@pytest.mark.parametrize("lost", [None, "hidden"])
+def test_short_loss_keeps_the_rep_and_long_loss_drops_it(lost):
+    if lost:
+        lost = _hide_side(_hide_side(_frame(85), "left"), "right")
+    grace = SquatCounter().thresholds.lost_grace_sec
+    assert _lost_at_the_bottom(grace - 0.07, lost=lost).rep_count == 1
+    counter = _lost_at_the_bottom(grace + 0.2, lost=lost)
+    assert counter.rep_count == 0 and counter.rejected_count == 0
+
+
+def test_loss_counts_toward_the_gap_limit():
+    """놓치기 전후의 빈 시간까지 더해 max_gap_sec 를 넘으면 버린다 — 유예가 영상 공백 규칙을 늘리지 않는다."""
+    counter, _ = _run_timed([(i / 3, _frame(175)) for i in range(3)] + [(1 + i / 3, _frame(85)) for i in range(3)]
+                            + [(2.6, None)] + [(3.2 + i / 3, _frame(175)) for i in range(4)])
+    assert counter.rep_count == 0
 
 
 def test_one_frame_ankle_glitch_does_not_erase_squat_cycle():
@@ -125,7 +157,7 @@ def test_both_leg_chains_occluded_still_abort_inflight_rep():
     hidden = _frame(85)
     hidden[25].visibility = hidden[26].visibility = 0.1
     counter = _run([_frame(175)] * 3 + [_frame(85)] * 3 +
-                   [hidden] + [_frame(175)] * 4)
+                   [hidden] * 3 + [_frame(175)] * 4)
     assert counter.rep_count == 0
 
 
@@ -190,7 +222,6 @@ def test_half_depth_completes_under_half_thresholds_but_not_full_thresholds():
 import json  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-import pytest  # noqa: E402
 
 from tests.test_exercise_separation import _LUNGE_BOTTOM, _LUNGE_STAND, _cycle  # noqa: E402
 
@@ -292,7 +323,7 @@ def _moved_feet(knee):
 @pytest.mark.parametrize("timed_frames", [
     # 추적 끊김 — 바닥에서 사람을 놓쳤다
     pytest.param([(i / 3, f) for i, f in enumerate(
-        [_frame(175)] * 3 + [_frame(85)] * 3 + [None] + [_frame(175)] * 4)], id="tracking_lost"),
+        [_frame(175)] * 3 + [_frame(85)] * 3 + [None] * 3 + [_frame(175)] * 4)], id="tracking_lost"),
     # 발 이동 — 바닥에서 발이 유예(0.7초)보다 오래 벗어났다
     pytest.param([(i / 3, f) for i, f in enumerate(
         [_frame(175)] * 3 + [_frame(85)] * 3 + [_moved_feet(85)] * 4 + [_frame(175)] * 4)], id="foot_moved"),

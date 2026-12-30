@@ -222,7 +222,9 @@ class StreamingSquatAnalyzer:
         state.frame_index += 1
         if obs is None:
             # 미인정은 늘 관측값과 함께 난다(squat_counter 가 raw 를 돌려주는 분기) — 여기서 버려지는 시도는 없다.
-            state.current_rep_frames.clear()
+            # 잠깐 놓친 장이면 회차를 이어 가므로 앞 프레임을 남긴다 — 점수와 자세 판정이 회차 전체를 본다.
+            if counter.lost_since is None:
+                state.current_rep_frames.clear()
             return None, None, None, None, None
         # 미인정 시도의 프레임 — 바로 아래에서 버퍼를 비우기 **전에** 떠 둔다(그 시도의 점수·최저점 재료다).
         rejected_frames = list(state.current_rep_frames) if counter.rejected_event else None

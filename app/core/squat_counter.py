@@ -43,6 +43,8 @@ class SquatThresholds:
     min_hip_drop: float = 0.25  # 선 자세 몸통 길이에 대한 골반 하강량
     hip_return_tolerance: float = 0.30
     ankle_outlier_grace_sec: float = 0.7
+    # 사람이나 다리를 놓쳐도 진행 중인 회차를 지켜 주는 시간(#1643). 처음 놓친 장부터 잰다 — 느린 폰에서도 한 장은 늘 봐준다.
+    lost_grace_sec: float = 0.3
     # PersonalPT의 400ms 유효 동작 / 200ms 분리 원칙을 FSM에 적용.
     # 그 논문의 GMM 상태와 여기의 동작 구간은 같지 않다.
     min_active_sec: float = 0.4
@@ -65,7 +67,7 @@ class SquatThresholds:
                   self.ankle_tolerance, self.phase_velocity, self.standing_knee_margin,
                   self.initial_hip_margin, self.bottom_knee_margin, self.bottom_dwell_margin,
                   self.min_hip_drop,
-                  self.hip_return_tolerance, self.ankle_outlier_grace_sec)
+                  self.hip_return_tolerance, self.ankle_outlier_grace_sec, self.lost_grace_sec)
         if not all(math.isfinite(v) and v > 0 for v in values) or not 0 <= self.visibility <= 1:
             raise ValueError("invalid squat timing/visibility thresholds")
         if (self.standing_knee - self.standing_knee_margin <=
@@ -199,6 +201,7 @@ class SquatCounter:
     attempt_max_tilt: float = 0.0
     coaching_event: str | None = None
     ankle_outlier_since: float | None = None
+    lost_since: float | None = None  # 놓치는 중이지만 회차는 지키고 있다. 다시 보이거나 회차를 버리면 None
     tracked_sides: tuple[bool, bool] = (False, False)
     # 이번 시도 중 바닥 근처에서 «앞뒤로 벌린 런지 자세» 가 한 번이라도 보였는가.
     # True 면 일어서도 횟수에 넣지 않는다(2026-10-19, 스쿼트 선택 후 런지를 하면 세지던 문제).
@@ -227,7 +230,7 @@ class SquatCounter:
         self.standing_since = self.started_at = self.bottom_since = self.bottom_band_since = None
         self.filtered = None
         self.anchors = ()
-        self.top_hip_height = self.ankle_outlier_since = None
+        self.top_hip_height = self.ankle_outlier_since = self.lost_since = None
         self.attempt_max_hip_drop = 0.0
         self.attempt_min_knee = 180.0
         self.attempt_max_tilt = 0.0
@@ -237,6 +240,25 @@ class SquatCounter:
         self.attempt_split_stance = False
         self.guidance = message
 
+    def lose(self, now: float, message: str | None = None) -> bool:
+        """사람이나 다리를 놓친 장. 회차를 지켰으면 True, 버렸으면 False.
+
+        지키는 동안은 그 장이 오지 않은 것과 똑같다 — last_time 을 그대로 두므로 놓친 시간도 max_gap_sec 에 들어간다.
+        """
+        self.coaching_event = self.rejected_event = None
+        if (self.stage != "waiting_for_standing" and self.last_time is not None
+                and now - self.last_time <= self.thresholds.max_gap_sec):
+            if self.lost_since is None:
+                self.lost_since = now
+            if now - self.lost_since <= self.thresholds.lost_grace_sec:
+                return True
+        self.last_time = now
+        if message is None:
+            self.invalidate()
+        else:
+            self.invalidate(message)
+        return False
+
     def update(self, landmarks: list[Landmark] | None, timestamp_sec: float,
                aspect_ratio: float = 1.0) -> tuple[SquatObservation | None, bool]:
         now, t = timestamp_sec, self.thresholds
@@ -245,14 +267,14 @@ class SquatCounter:
         if not math.isfinite(now) or (self.last_time is not None and now <= self.last_time):
             return None, False
         dt = now - self.last_time if self.last_time is not None else 0.
-        self.last_time = now
         if dt > t.max_gap_sec:
             self.invalidate()
         try:
             raw = observe_squat(landmarks or [], aspect_ratio, t.visibility)
         except ValueError:
-            self.invalidate("어깨·골반·무릎·발목이 한쪽 다리에서 모두 보이도록 위치를 조정해주세요.")
+            self.lose(now, "어깨·골반·무릎·발목이 한쪽 다리에서 모두 보이도록 위치를 조정해주세요.")
             return None, False
+        self.last_time, self.lost_since = now, None
         if self.anchors:
             shared = tuple(was and now_visible for was, now_visible in
                            zip(self.tracked_sides, raw.visible_sides))

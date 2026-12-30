@@ -102,6 +102,17 @@ def _invalidate_attempt(state, message: str) -> None:
     state.current_rep_frames.clear()
 
 
+def _lose_person(state, timestamp_sec: float) -> None:
+    """사람을 못 찾은 장. 스쿼트는 잠깐이면 회차를 지킨다(SquatCounter.lose).
+
+    지키는 동안은 연속성 검사의 기준도 남긴다 — 놓친 사이 다른 사람이 들어왔으면 다음 장에서 TARGET_CHANGED 로 버려진다.
+    """
+    if state.squat_counter is not None and state.squat_counter.lose(timestamp_sec):
+        return
+    _invalidate_attempt(state, _NO_POSE_MESSAGE)
+    state.target_continuity.reset()
+
+
 def _within_rate(state, now: float) -> bool:
     if state.device_window_start_mono is None or now - state.device_window_start_mono >= DEVICE_RATE_WINDOW_SEC:
         state.device_window_start_mono = now
@@ -189,11 +200,11 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
         state.device_last_arrival_mono = now
         _note_clock(state, t_ms, now)
 
+        timestamp_sec = round(state.elapsed_offset_sec + (t_ms - state.device_t0_ms) / 1000, 3)
         landmarks = frame_in.landmarks()
         if landmarks is None:
-            # 사람을 못 찾았다 — 사진 경로의 NO_POSE 와 같다. 수락 수에는 안 넣는다(사진 경로도 accept 전에 반환).
-            _invalidate_attempt(state, _NO_POSE_MESSAGE)
-            state.target_continuity.reset()
+            # 사람을 못 찾았다. 수락 수에는 안 넣는다(사진 경로도 accept 전에 반환).
+            _lose_person(state, timestamp_sec)
             out.skipped.append(FrameSkip(t_ms=t_ms, reason=PoseSkipReason.NO_POSE))
             continue
 
@@ -208,7 +219,6 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
             out.skipped.append(FrameSkip(t_ms=t_ms, reason=PoseSkipReason.TARGET_CHANGED))
             continue
 
-        timestamp_sec = round(state.elapsed_offset_sec + (t_ms - state.device_t0_ms) / 1000, 3)
         angles, smoothed_knee_angle, rep_event, torso_tilt_deg, stagger_ratio = rule.analyzer.process_frame(
             state, landmarks, timestamp_sec=timestamp_sec, image_aspect_ratio=aspect,
         )
