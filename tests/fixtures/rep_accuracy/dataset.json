@@ -1,0 +1,194 @@
+{
+  "history": [
+    {
+      "version": "d1",
+      "hash": "fefdbbad52ba",
+      "date": "2026-12-30",
+      "reason": "버전을 남기기 시작. 이전 변경은 git 이력에 있다",
+      "changes": [
+        "normal_01 추가",
+        "normal_02 추가",
+        "shallow_01 추가",
+        "side_01 추가",
+        "stock_02 추가",
+        "stock_04 추가",
+        "stock_06 추가",
+        "stock_01 추가",
+        "stock_03 추가",
+        "stock_05 추가",
+        "stock_07 추가",
+        "stock_08 추가",
+        "stock_09 추가",
+        "stock_10 추가",
+        "stock_11 추가",
+        "stock_12 추가",
+        "stock_13 추가",
+        "stock_14 추가",
+        "stock_15 추가",
+        "stock_16 추가"
+      ]
+    }
+  ],
+  "clips": {
+    "normal_01": {
+      "landmarks": "efc20836469f",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "dev",
+      "supported": true,
+      "truth": 5,
+      "view": "45deg"
+    },
+    "normal_02": {
+      "landmarks": "f094d88bb85a",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "dev",
+      "supported": true,
+      "truth": 5,
+      "view": "45deg"
+    },
+    "shallow_01": {
+      "landmarks": "10e200bac629",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "dev",
+      "supported": true,
+      "truth": 0,
+      "view": "45deg"
+    },
+    "side_01": {
+      "landmarks": "a5dab7d3290a",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "dev",
+      "supported": true,
+      "truth": 5,
+      "view": "side"
+    },
+    "stock_02": {
+      "landmarks": "c0524ed2ed96",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 3,
+      "view": "45deg"
+    },
+    "stock_04": {
+      "landmarks": "308f6d137773",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 2,
+      "view": "side"
+    },
+    "stock_06": {
+      "landmarks": "eca4eef22ad6",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 4,
+      "view": "45deg"
+    },
+    "stock_01": {
+      "landmarks": "66600c2c8c28",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": false,
+      "truth": 2,
+      "view": "back"
+    },
+    "stock_03": {
+      "landmarks": "5ada4679fa0e",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": false,
+      "truth": 1,
+      "view": "front"
+    },
+    "stock_05": {
+      "landmarks": "8a4a4ce3f5c7",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": false,
+      "truth": 4,
+      "view": "front"
+    },
+    "stock_07": {
+      "landmarks": "5a359931f2de",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 2,
+      "view": "45deg"
+    },
+    "stock_08": {
+      "landmarks": "9e9de48df263",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 2,
+      "view": "side"
+    },
+    "stock_09": {
+      "landmarks": "548ffa65d6f1",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 5,
+      "view": "side"
+    },
+    "stock_10": {
+      "landmarks": "7c8b3341af60",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 3,
+      "view": "side"
+    },
+    "stock_11": {
+      "landmarks": "43e6bb98653b",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 5,
+      "view": "45deg"
+    },
+    "stock_12": {
+      "landmarks": "6445e31b7648",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 4,
+      "view": "side"
+    },
+    "stock_13": {
+      "landmarks": "cf456c7c72cb",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 2,
+      "view": "45deg"
+    },
+    "stock_14": {
+      "landmarks": "0e3dc7ae80e3",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": true,
+      "truth": 3,
+      "view": "45deg"
+    },
+    "stock_15": {
+      "landmarks": "c48fc75a2661",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": false,
+      "truth": 1,
+      "view": "back"
+    },
+    "stock_16": {
+      "landmarks": "d1a8a3f88e44",
+      "pose_model": "mediapipe-0.10.21-full",
+      "set": "eval",
+      "supported": false,
+      "truth": 3,
+      "view": "front"
+    }
+  }
+}
