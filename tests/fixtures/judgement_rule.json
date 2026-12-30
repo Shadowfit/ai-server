@@ -15,7 +15,7 @@
     "app/core/lunge_analyzer.py": "74debece417ce4a9",
     "app/core/pose_filter.py": "87ca8f20b69823fb",
     "app/core/squat_analyzer.py": "a16c34b606778106",
-    "app/core/squat_counter.py": "bf7e511de2d3b4d1",
+    "app/core/squat_counter.py": "8cf2b8cddf9b9aaf",
     "app/core/stance.py": "dc220b965ce9df94",
     "app/utils/constants.py": "9e18317cf2e7d4b7",
     "app/grpc/session_state.py": "8e1777b9e6d20edb"

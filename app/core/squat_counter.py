@@ -44,7 +44,7 @@ class SquatThresholds:
     hip_return_tolerance: float = 0.30
     ankle_outlier_grace_sec: float = 0.7
     # 사람이나 다리를 놓쳐도 진행 중인 회차를 지켜 주는 시간(#1643). 처음 놓친 장부터 잰다 — 느린 폰에서도 한 장은 늘 봐준다.
-    lost_grace_sec: float = 0.3
+    lost_grace_sec: float = 0.5
     # PersonalPT의 400ms 유효 동작 / 200ms 분리 원칙을 FSM에 적용.
     # 그 논문의 GMM 상태와 여기의 동작 구간은 같지 않다.
     min_active_sec: float = 0.4
