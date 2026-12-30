@@ -27,7 +27,7 @@ from tests import rep_accuracy as ra
 # ── 규칙 — 백엔드 JudgementDriftMonitor 와 같은 값이다 (시험 JudgementDriftMonitorTest 가 같은 예를 본다) ──
 RECENT_DAYS, BASE_DAYS = 7, 28
 MIN_MEMBERS = 20
-Z = 4.0
+Z = 3.0
 MIN_CHANGE = {"zero_reps": .10, "rejected": .10, "unjudged": .10, "reps": .20, "score": 5.0}
 SIGNALS = tuple(MIN_CHANGE)
 RELATIVE = {"reps"}  # 기준 평균에 대한 비율로 보는 신호
@@ -205,7 +205,7 @@ def main() -> None:
             ("회원 절반이 새로 들어오고 모두 안내와 다른 방향으로 찍음", {"grow": .5, "skew": hard}))]
         # 기준 배수를 바꾸면 얼마나 더 잡고 얼마나 더 잘못 울리는지. 배수마다 같은 난수를 쓴다.
         jobs += [(BREAKS[k][0], k, m, share, a.runs * (3 if k == "none" else 1), tables["none"], None if k == "none" else tables[k], {"z": z})
-                 for z in (2.5, 3.0, 3.5) for m in (30, 100) for k, share in (
+                 for z in (2.5, 3.5, 4.0) for m in (30, 100) for k, share in (
                      ("none", 0.0), ("half_rate", 1.0), ("bias_24", 1.0), ("jitter_4", 1.0), ("shift_joints", .3), ("hide_20", .3))]
         rows = list(pool.map(_simulate, jobs))
     print("| 망가뜨린 것 | " + " | ".join(SIGNALS) + " |\n|---" + "|---:" * len(SIGNALS) + "|")
