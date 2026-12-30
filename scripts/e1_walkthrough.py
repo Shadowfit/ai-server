@@ -205,7 +205,7 @@ def main() -> int:
     # ── ① 가입 · 로그인 ──────────────────────────────────────────────────────
     r = http.post(f"{args.spring}/member/signup",
                   json={"username": username, "email": email,
-                        "password": password, "sex": "MALE"})
+                        "password": password, "sex": "MALE", "birthDate": "2000-01-01"})
     if r.status_code != 200:
         log("signup 실패", f"{r.status_code} {r.text[:200]}")
         return 1

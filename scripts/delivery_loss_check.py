@@ -21,6 +21,8 @@ import httpx
 
 import exercise_pb2
 
+# AI 가 부르는 백엔드 경로. 이 밖의 것은 넘기지 않는다.
+PATHS = ("/internal/ai/pose-batch", "/internal/ai/complete", "/internal/ai/rejected-attempt", "/internal/ai/feedback-batch")
 DROP: dict[int, int] = {}  # 세션 → 백엔드로 보내지 않을 회차
 
 
@@ -30,14 +32,18 @@ def open_proxy(port: int, backend: str) -> None:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path.endswith("/pose-batch"):
+            path = next((p for p in PATHS if p == self.path), None)
+            if path is None:
+                self.send_error(404)
+                return
+            if path == PATHS[0]:
                 batch = exercise_pb2.PoseDataBatchRequest.FromString(body)
                 if DROP.get(batch.session_id) == batch.pose_data[0].rep_number:
                     self.close_connection = True
                     self.connection.close()  # 답 없이 끊는다
                     return
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection")}
-            res = client.post(self.path, content=body, headers=headers)
+            res = client.post(path, content=body, headers=headers)
             self.send_response(res.status_code)
             for key in ("X-Rpc-Status", "Content-Type"):
                 if key in res.headers:
