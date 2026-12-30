@@ -6,7 +6,7 @@ RULE_VERSION 은 **같은 좌표에 다른 결과가 나올 수 있는 변경**�
 tests/test_rule_version.py 가 실패하므로, 올릴지 말지를 그때 정한다.
 """
 
-RULE_VERSION = "r1"
+RULE_VERSION = "r2"  # r2: 사람·다리를 잠깐 놓쳐도 스쿼트 회차를 버리지 않는다(#1643)
 
 
 def judgement_rule(sync_good: float, sync_warn: float) -> str:

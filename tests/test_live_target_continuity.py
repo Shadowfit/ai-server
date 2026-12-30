@@ -114,6 +114,15 @@ class LivePoseTargetChangeTest(unittest.TestCase):
         self.assertEqual(state.judged_frame_count, state.accepted_frame_count - 1)
         self.assertTrue(state.needs_intake_warning)
 
+    def test_other_person_after_a_short_loss_is_a_target_change(self) -> None:
+        """잠깐 놓친 사이 다른 사람이 잡히면 회차를 이어 세지 않는다 — 놓치는 동안에도 비교 기준을 남긴다."""
+        state = self._session(9303)
+        self._run(9303, _frame(172))
+        self.assertEqual(self._reasons(self._run(9303, None)), [PoseSkipReason.NO_POSE])
+        res = self._run(9303, _moved(_frame(172), dx=0.4))
+        self.assertEqual(self._reasons(res), [PoseSkipReason.TARGET_CHANGED])
+        self.assertEqual(state.squat_counter.stage, "waiting_for_standing")
+
     def test_next_frame_at_new_position_is_judged(self) -> None:
         """새 위치를 기준으로 다시 잡는다. 화면 가장자리면 가시성 갈래가 먼저라 왼쪽·오른쪽 0.2 씩만 옮긴다."""
         self._session(9302)

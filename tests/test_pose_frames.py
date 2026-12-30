@@ -206,8 +206,12 @@ class TimeRuleTest(_Base):
         lm = _standing_lm()
         self._send(state, [{"t_ms": 0, "lm": lm}, {"t_ms": 100, "lm": lm}])
         state.current_rep_frames.append(state.current_rep_frames[-1])
+        kept = len(state.current_rep_frames)
         res = self._send(state, [{"t_ms": 200, "lm": None}])
         self.assertEqual([s.reason for s in res.skipped], [PoseSkipReason.NO_POSE])
+        self.assertEqual(state.squat_counter.stage, "ready", "한 장 놓쳤다고 회차를 버렸다")
+        self.assertEqual(len(state.current_rep_frames), kept)
+        self._send(state, [{"t_ms": 900, "lm": None}])
         self.assertEqual(len(state.current_rep_frames), 0)
         self.assertEqual(state.squat_counter.stage, "waiting_for_standing")
 

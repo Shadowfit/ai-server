@@ -4,9 +4,10 @@
 
 | 파일 | 내용 |
 |---|---|
-| `cases.csv` | 영상별 정답 횟수, 촬영 방향, 촬영 안내를 따랐는지(`supported`), 개발용·평가용(`set`) |
+| `cases.csv` | 영상별 정답 횟수, 촬영 방향, 촬영 안내를 따랐는지(`supported`), 개발용·평가용(`set`), 좌표를 뽑은 관절 모델(`pose_model`) |
 | `*.json.gz` | 영상에서 뽑은 관절 좌표(초당 15장). 영상은 저장소에 두지 않습니다 |
 | `baseline.json` | 지금 판정의 횟수. 정답이 아니라 비교 기준입니다 |
+| `dataset.json` | 자료 버전과 바뀐 기록 |
 
 ```bash
 cd ai-server
@@ -15,6 +16,21 @@ python -m tests.rep_accuracy --update   # 정확도가 좋아졌을 때 기준 �
 ```
 
 기준을 저장할 때는 `baseline.json`의 차이를 보고, 나빠진 영상이 섞여 있으면 PR에 이유를 적습니다.
+
+## 자료 버전과 다시 돌리기
+
+보고서 머리에 자료 버전, 관절 모델, 판정 규칙, 커밋이 나옵니다. 넷이 같으면 다른 PC에서도 같은 숫자가 나와야 합니다.
+
+```bash
+python -m tests.rep_accuracy --new-data "정답을 다시 셈"   # 영상이나 정답을 바꾼 뒤 자료 버전 올리기
+python -m tests.rep_accuracy --against origin/main          # main 과 달라진 영상만 따로 보기
+python -m tests.rep_accuracy --out report.json              # 보고서 저장
+python -m tests.rep_accuracy --verify report.json           # 저장한 보고서와 같은 숫자가 나오는지 보기
+```
+
+- 좌표, 정답, 구분, 방향, 촬영 안내, 관절 모델 중 하나라도 바꾸고 버전을 올리지 않으면 시험이 실패합니다. `notes`는 결과에 영향이 없어 보지 않습니다.
+- `d1`은 2026-12-30에 기록을 시작한 때의 자료입니다. 그 전에 바뀐 것은 git 이력에 있습니다.
+- 비율의 95% 구간은 영상 단위로 다시 뽑아 냅니다. 한 영상의 15·5·2장 결과는 함께 맞거나 틀리기 쉽습니다. 모두 맞거나 모두 틀린 묶음은 구간이 100%~100%처럼 나오지만 확실하다는 뜻이 아닙니다.
 
 ## 개발용과 평가용
 
@@ -39,7 +55,8 @@ python -m tests.rep_accuracy --update   # 정확도가 좋아졌을 때 기준 �
    gzip -9n clip.json && mv clip.json.gz tests/fixtures/rep_accuracy/
    ```
 
-4. `cases.csv`에 한 줄 추가하고(`set`은 `eval`) 기준을 저장합니다.
+4. `cases.csv`에 한 줄 추가합니다. `set`은 `eval`, `pose_model`은 3번에서 출력된 이름입니다.
+5. 기준(`--update`)과 자료 버전(`--new-data "이유"`)을 저장합니다.
 
 공개 저장소이므로 `clip.json` 안의 `source`(파일 이름)와 `cases.csv`에 이름 같은 개인정보를 적지 않습니다.
 

@@ -6,7 +6,7 @@
 
 const T = {
   standingKnee: 160, standingHip: 160, bottomKnee: 100, bottomHip: 150, standingKneeMargin: 8, initialHipMargin: 10,
-  bottomKneeMargin: 15, bottomDwellMargin: 5, minHipDrop: 0.25, hipReturnTolerance: 0.3, ankleOutlierGraceSec: 0.7,
+  bottomKneeMargin: 15, bottomDwellMargin: 5, minHipDrop: 0.25, hipReturnTolerance: 0.3, ankleOutlierGraceSec: 0.7, lostGraceSec: 0.5,
   minActiveSec: 0.4, standingConfirmSec: 0.2, bottomConfirmSec: 0.12, maxBottomSec: 8, maxGapSec: 1.2,
   smoothingSec: 0.12, visibility: 0.55, ankleTolerance: 0.35,
 };
@@ -86,10 +86,22 @@ export class SquatCounter {
   invalidate() {
     this.stage = 'waiting_for_standing';
     this.standingSince = this.startedAt = this.bottomSince = this.bottomBandSince = null;
-    this.filtered = this.anchors = this.topHip = this.ankleOutlierSince = null;
+    this.filtered = this.anchors = this.topHip = this.ankleOutlierSince = this.lostSince = null;
     this.tracked = [false, false];
     this.#clearAttempt();
     this.coaching = this.rejected = null;
+  }
+
+  /** 사람이나 다리를 놓친 장. 잠깐이면 그 장이 오지 않은 것처럼 두고 회차를 지킨다. @returns {boolean} 지켰는가 */
+  lose(now) {
+    this.coaching = this.rejected = null;
+    if (this.stage !== 'waiting_for_standing' && this.lastTime !== null && now - this.lastTime <= T.maxGapSec) {
+      this.lostSince ??= now;
+      if (now - this.lostSince <= T.lostGraceSec) return true;
+    }
+    this.lastTime = now;
+    this.invalidate();
+    return false;
   }
 
   #clearAttempt() {
@@ -111,13 +123,14 @@ export class SquatCounter {
     const seen = { seen: true, completed: false };
     if (this.lastTime !== null && now <= this.lastTime) return none;
     const dt = this.lastTime === null ? 0 : now - this.lastTime;
-    this.lastTime = now;
     if (dt > T.maxGapSec) this.invalidate();
     let o = observe(lm, aspect);
     if (!o) {
-      this.invalidate();
+      this.lose(now);
       return none;
     }
+    this.lastTime = now;
+    this.lostSince = null;
     let knee = mean(o.knees);
     let hip = mean(o.hips);
     if (this.anchors) {
@@ -279,9 +292,9 @@ export class DeviceSession {
     this.#t0 ??= tMs;
     this.#aspect ??= aspect;
     this.#last = tMs;
+    const now = (tMs - this.#t0) / 1000;
     if (!lm) {
-      this.counter.invalidate();
-      this.#continuity.last = null;
+      if (!this.counter.lose(now)) this.#continuity.last = null;
       return [];
     }
     if (!this.#continuity.check(lm, aspect)) {
@@ -289,7 +302,7 @@ export class DeviceSession {
       return [];
     }
     const { counter } = this;
-    const { seen, completed } = counter.update(lm, (tMs - this.#t0) / 1000, aspect);
+    const { seen, completed } = counter.update(lm, now, aspect);
     if (!seen) return [];
     const out = [];
     if (counter.coaching) out.push({ t_ms: tMs, type: 'COACHING', message: counter.coaching });

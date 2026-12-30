@@ -1,0 +1,12 @@
+[
+  {"why": "0회 세션이 10% 에서 90% 로", "signal": "zero_reps", "recent": [[1, 27], [0, 3]], "base": [[1, 3], [0, 27]], "drifted": true},
+  {"why": "회원이 19명뿐이면 알리지 않는다", "signal": "zero_reps", "recent": [[1, 19]], "base": [[0, 60]], "drifted": false},
+  {"why": "회원이 20명이면 본다", "signal": "zero_reps", "recent": [[1, 20]], "base": [[0, 20]], "drifted": true},
+  {"why": "확실해도 10%p 보다 작은 변화는 알리지 않는다", "signal": "unjudged", "recent": [[0.09, 500]], "base": [[0, 500]], "drifted": false},
+  {"why": "판정하지 못한 프레임이 20% 로", "signal": "unjudged", "recent": [[0.2, 15], [0.25, 15]], "base": [[0, 30]], "drifted": true},
+  {"why": "크게 달라 보여도 평소 흔들림 안이면 알리지 않는다", "signal": "rejected", "recent": [[0, 14], [1, 11]], "base": [[0, 18], [1, 7]], "drifted": false},
+  {"why": "횟수가 절반으로", "signal": "reps", "recent": [[4, 15], [6, 15]], "base": [[8, 15], [12, 15]], "drifted": true},
+  {"why": "횟수가 늘어도 알린다", "signal": "reps", "recent": [[14, 30]], "base": [[10, 30]], "drifted": true},
+  {"why": "횟수 변화는 비율로 본다", "signal": "reps", "recent": [[11, 30]], "base": [[10, 30]], "drifted": false},
+  {"why": "점수가 20점 떨어짐", "signal": "score", "recent": [[55, 15], [65, 15]], "base": [[75, 15], [85, 15]], "drifted": true}
+]
