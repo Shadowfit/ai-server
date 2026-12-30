@@ -39,7 +39,7 @@ from app.api.endpoints import frame_common, pose_frames
 from app.core.angle_calculator import extract_angles
 from app.core.rule_version import RULE_VERSION
 from app.grpc import session_sender
-from app.grpc.session_state import get_registry
+from app.grpc.session_state import SessionState, get_registry
 from app.models.pose import DeviceFrame, FrameEvent, PoseFramesRequest
 
 DATA = Path(__file__).resolve().parent / "fixtures" / "rep_accuracy"
@@ -190,6 +190,13 @@ def count_reps(case: Case, rate: str, exercise: str = "squat", reference: Sequen
 def replay(case: Case, rate: str, exercise: str = "squat",
            reference: Sequence[list[float]] = ()) -> tuple[int, list[FrameEvent]]:
     """센 횟수와 앱에 나간 사건들."""
+    state, events = replay_state(case, rate, exercise, reference)
+    return state.rep_count, events
+
+
+def replay_state(case: Case, rate: str, exercise: str = "squat",
+                 reference: Sequence[list[float]] = ()) -> tuple[SessionState, list[FrameEvent]]:
+    """끝난 세션 상태와 앱에 나간 사건들."""
     rec = _recording(case.path)
     frames = [{"t_ms": round(f["t"] * 1000), "lm": f["lm"]} for f in _sample(rec["frames"], rate)]
     events: list[FrameEvent] = []
@@ -216,7 +223,7 @@ def replay(case: Case, rate: str, exercise: str = "squat",
     finally:
         session_sender.set_session_sender(None)
         registry.remove(_SESSION_ID)
-    return state.rep_count, events
+    return state, events
 
 
 def measure() -> dict[str, dict[str, int]]:
