@@ -34,8 +34,10 @@ _EXPECTED_REPS = {
     ("kkw_45-degree_backview_squat_analysis.json", 15): 0,
     ("kkw_45-degree_backview_squat_analysis.json", 3): 0,
     ("kkw_45-degree_backview_squat_analysis.json", 0.5): 0,
-    ("squat_analysis.json", 15): 2,
-    ("squat_analysis.json", 3): 1,
+    # 15장 2 → 8, 3장 1 → 2 (2026-12-30, #1643): 246장 중 41장에서 두 다리가 흐려 회차가 버려졌다. 잠깐 놓친 것은 봐주면서 늘었다.
+    # 사람이 센 정답은 없고, 무릎 각도는 약 9번 오르내린다.
+    ("squat_analysis.json", 15): 8,
+    ("squat_analysis.json", 3): 2,
     ("squat_analysis.json", 0.5): 0,
 }
 

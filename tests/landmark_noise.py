@@ -124,6 +124,11 @@ def lose_person(c: Clip, size: float, rng: np.random.Generator) -> Clip:
     return c
 
 
+def lose_window(c: Clip, size: float, rng: np.random.Generator) -> Clip:
+    c.found &= ~_window(c, size, rng)
+    return c
+
+
 def swap(c: Clip, size: float, rng: np.random.Generator) -> Clip:
     hit = np.flatnonzero(rng.random(len(c.t)) < size)
     for a in (c.xy, c.vis):
@@ -154,6 +159,7 @@ FAULTS = {
     "hide_blink": Fault("두 발목이 깜빡 가려짐", "가려진 장 %", 100, hide_blink, (.005, .01, .02, .05, .1, .2)),
     "hide_one_leg": Fault("한쪽 다리가 깜빡 가려짐", "가려진 장 %", 100, hide_one_leg, (.01, .05, .1, .2, .5, 1.0)),
     "lose_person": Fault("사람을 깜빡 못 찾음", "못 찾은 장 %", 100, lose_person, (.005, .01, .02, .05, .1, .2)),
+    "lose_window": Fault("사람을 한동안 못 찾음", "초", 1, lose_window, (.1, .2, .4, .6, 1.0, 2.0)),
     "swap": Fault("좌우가 깜빡 바뀜", "바뀐 장 %", 100, swap, (.01, .05, .1, .2, .5, 1.0)),
     "clock": Fault("촬영 시각이 들쭉날쭉함", "± ms", 1000, clock, (.02, .05, .1, .2, .4, .8)),
 }
@@ -205,7 +211,7 @@ def run(c: Clip, frames: dict) -> tuple[int, list[str | None]]:
     state = SimpleNamespace(squat_counter=None, rep_count=0, rejected_count=0, rep_state=None, frame_index=0,
                             current_rep_frames=[], pending_rejected_attempt=None, previous_smoothed_knee=None,
                             reference_angles=[], first_frame_mono=None, elapsed_offset_sec=0.0)
-    same_person = LiveTargetContinuity()
+    state.target_continuity = same_person = LiveTargetContinuity()
     defects: list[str | None] = []
     last = first = None
     for i, t in enumerate(c.t.tolist()):
@@ -214,15 +220,14 @@ def run(c: Clip, frames: dict) -> tuple[int, list[str | None]]:
             continue
         first = t_ms if first is None else first
         last = t_ms
+        now = round((t_ms - first) / 1000, 3)
         if not c.found[i]:
-            pose_frames._invalidate_attempt(_as_state(state), pose_frames._NO_POSE_MESSAGE)
-            same_person.reset()
+            pose_frames._lose_person(_as_state(state), now)
             continue
         lm, seen = _points(c, i, frames)
         if not same_person.check(lm, c.aspect):
             pose_frames._invalidate_attempt(_as_state(state), pose_frames._TARGET_CHANGED_MESSAGE)
             continue
-        now = round((t_ms - first) / 1000, 3)
         angles, knee, rep, tilt, _ = _ANALYZER.process_frame(state, seen, timestamp_sec=now, image_aspect_ratio=c.aspect)
         if angles is None:
             continue
