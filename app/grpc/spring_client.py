@@ -20,6 +20,7 @@ from app.config import settings
 from app.grpc import transport as grpc
 from app.grpc.correlation import correlation_metadata
 from app.grpc.pose_late_retry import PoseLateRetry
+from app.grpc.rep_delivery import rep_delivery
 from app.grpc.result_spool import get_spool
 from app.observability import metrics
 
@@ -147,9 +148,11 @@ def report_pose_data_batch(
                 attempt,
             )
             metrics.record_callback("SavePoseDataBatch", "ok")
+            _note_delivered(request)
             get_spool().remove(saved)
             return
         except grpc.RpcError as e:
+            _note_failed(request, e)
             if not _is_retryable(e):
                 # 영구 실패다 — 더 던져도 결과가 같고, 그동안 이 워커가 붙잡힌다 (#209 · #276 ③).
                 logger.error(
@@ -183,6 +186,16 @@ def report_pose_data_batch(
             time.sleep(backoff)
 
 
+def _note_delivered(request) -> None:
+    if request.pose_data:
+        rep_delivery.delivered(request.session_id, request.pose_data[0].rep_number)
+
+
+def _note_failed(request, e: Exception) -> None:
+    if request.pose_data:
+        rep_delivery.failed(request.session_id, request.pose_data[0].rep_number, getattr(e, "answered", False))
+
+
 def _park_pose_batch(session_id: int, request, metadata, saved: Path | None = None) -> None:
     """묶음을 늦은 재시도에 맡긴다. 못 맡으면 여기서 유실이다."""
     if pose_line.park(session_id, request, metadata, on_done=lambda: get_spool().remove(saved)):
@@ -199,6 +212,7 @@ def _send_pose_once(request, metadata) -> str:
     try:
         get_stub().SavePoseDataBatch(request, metadata=metadata, timeout=settings.BACKEND_RPC_TIMEOUT_SECONDS)
     except grpc.RpcError as e:
+        _note_failed(request, e)
         if _is_retryable(e):
             logger.warning(
                 "[AI → Spring] PoseData 배치 늦은 재시도 실패 (session=%s): %s", request.session_id, e.details())
@@ -212,6 +226,7 @@ def _send_pose_once(request, metadata) -> str:
     logger.info(
         "[AI → Spring] PoseData 배치 늦게 전송 (session=%s, count=%d)", request.session_id, len(request.pose_data))
     metrics.record_callback("SavePoseDataBatch", "recovered_late")
+    _note_delivered(request)
     return "ok"
 
 
@@ -358,6 +373,8 @@ def build_complete_request(
     analysis_source: str | None = None,
     pose_model: str | None = None,
     judgement_rule: str = "",
+    frames: tuple[int, int, bool] | None = None,
+    first_rep_number: int = 1,
 ) -> exercise_pb2.SessionCompleteRequest:
     """최종 분석 결과 한 건의 요청을 만든다.
 
@@ -366,8 +383,17 @@ def build_complete_request(
 
     `analysis_source` 는 세션 입력 방식("server" 사진 · "device" 좌표 · None 모름), `pose_model` 은 좌표 입력일 때 앱이
     알린 관절 모델이다(온디바이스 설계 §6, 2026-12-10). `judgement_rule` 은 판정 규칙 이름이다(app/core/rule_version.py).
+
+    `frames` 는 (받은 프레임, 판정한 프레임, 처음부터 셌는가). None 이면 단계별 숫자를 싣지 않는다(#1454).
     """
+    delivery = None
+    if frames is not None:
+        delivery = exercise_pb2.DeliveryCounts(
+            frames_received=frames[0], frames_judged=frames[1], frames_whole=frames[2],
+            first_rep_number=first_rep_number, reps_no_answer=rep_delivery.no_answer(session_id),
+        )
     return exercise_pb2.SessionCompleteRequest(
+        delivery=delivery,
         session_id=session_id,
         total_reps=total_reps,
         avg_sync_rate=avg_sync_rate,
@@ -383,7 +409,10 @@ def build_complete_request(
 
 def report_complete_analysis(session_id: int, *args, **kwargs) -> None:
     """최종 분석 결과를 Spring에 콜백. 즉시 재시도(3회) 뒤에도 안 되면 «느린 재시도» 로 넘긴다(#799). 인자는 `build_complete_request` 와 같다."""
-    deliver_complete(build_complete_request(session_id, *args, **kwargs))
+    # 요청은 여기서 만든다 — 좌표 뒤로 미뤄졌던 통보면 그사이 간 회차가 반영된 숫자가 실린다(#1454).
+    request = build_complete_request(session_id, *args, **kwargs)
+    rep_delivery.forget(session_id)
+    deliver_complete(request)
 
 
 def deliver_complete(request, window: float | None = None) -> None:

@@ -222,6 +222,12 @@ class SessionState:
     # 대상이 바뀐 것으로 보여 버린 프레임 (2026-12-10, 온디바이스 설계 §11). 가시성 스킵처럼
     # 수락 단계를 통과한 뒤 떨어지므로 judged_frame_count 에서 같이 뺀다.
     target_change_count: int = 0
+    # 받은 프레임 수(#1454) — 앱이 보낸 수와 맞춰 본다. 판정에 안 쓴 것도 세고, 다시 보낸 같은 프레임(촬영 시각이 앞 것 이하)은 안 센다.
+    received_frame_count: int = 0
+    received_max_t_ms: int | None = None
+    # 세션 처음부터 셌는가. 재부착하면 끊긴 동안을 모르고 앱의 시계도 바뀌었을 수 있어 비교하지 않는다.
+    frames_whole: bool = True
+    first_rep_number: int = 1
     target_continuity: LiveTargetContinuity = field(default_factory=LiveTargetContinuity)
 
     # ── 입력 방식 (온디바이스 설계 §5, 2026-12-10) ─────────────────────────────
