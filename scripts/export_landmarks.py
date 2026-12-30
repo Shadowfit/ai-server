@@ -12,7 +12,7 @@ landmarks·image_aspect_ratio·rep_count 를 프레임마다 기록하는데, �
 (SquatCounter / StreamingLungeAnalyzer)를 돌려 같은 값을 만든다 — 폰 없이 파이프라인을 시험한다.
 
 출력 형식 (frontend/lib/motion/types.ts 의 MotionRecording):
-  {"exercise": "squat", "source": "...", "aspect": 0.5625,
+  {"exercise": "squat", "source": "...", "aspect": 0.5625, "sample_fps": 3.0, "pose_model": "mediapipe-0.10.21-full",
    "frames": [{"t": 0.0, "lm": [[x,y,z,v] × 33], "reps": 0, "lead": null}, ...]}
 """
 import json
@@ -23,13 +23,21 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2
+import mediapipe
 
+from app.config import settings
 from app.core.lunge_analyzer import StreamingLungeAnalyzer
 from app.core.mediapipe_detector import PoseDetector
 from app.core.squat_counter import SquatCounter
 from app.grpc.session_state import SessionState
 
 SAMPLE_FPS = 3.0
+
+
+def pose_model() -> str:
+    """좌표를 뽑은 관절 모델. `tests/fixtures/rep_accuracy/cases.csv` 의 pose_model 에 그대로 적는다."""
+    size = ("lite", "full", "heavy")[settings.POSE_MODEL_COMPLEXITY]
+    return f"mediapipe-{mediapipe.__version__}-{size}"
 
 
 def export(exercise: str, video_path: Path, sample_fps: float = SAMPLE_FPS) -> dict:
@@ -75,7 +83,7 @@ def export(exercise: str, video_path: Path, sample_fps: float = SAMPLE_FPS) -> d
         video.release()
         detector.close()
     return {"exercise": exercise, "source": video_path.name, "aspect": round(aspect or 0, 4),
-            "sample_fps": sample_fps, "frames": frames}
+            "sample_fps": sample_fps, "pose_model": pose_model(), "frames": frames}
 
 
 def main() -> int:
@@ -95,7 +103,7 @@ def main() -> int:
                                  encoding="utf-8")
     detected = sum(f["lm"] is not None for f in result["frames"])
     print(f"{result['source']} ({sample_fps:g}fps): {len(result['frames'])}프레임 중 {detected} 검출, "
-          f"횟수 {result['frames'][-1]['reps']}, 비율 {result['aspect']}")
+          f"횟수 {result['frames'][-1]['reps']}, 비율 {result['aspect']}, 관절 모델 {result['pose_model']}")
     return 0
 
 

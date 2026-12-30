@@ -1,8 +1,12 @@
 """횟수 정확도가 기준보다 나빠지면 막는다. 자료·측정은 `rep_accuracy.py`, 자료 설명은 `fixtures/rep_accuracy/README.md`."""
+import tempfile
 import unittest
+from dataclasses import replace
+from pathlib import Path
 
 from app.core.squat_counter import VIEW_HIDDEN_MESSAGE, SquatCounter
 from app.models.pose import DeviceFrame
+from scripts import accuracy_report
 from tests import rep_accuracy as ra
 
 _UPDATE = "cd ai-server && python -m tests.rep_accuracy --update"
@@ -59,6 +63,42 @@ class RepAccuracyTest(unittest.TestCase):
         splits = {c.clip: c.split for c in ra.load_cases()}
         self.assertLessEqual({"normal_01", "normal_02", "shallow_01", "side_01"}, {c for c, s in splits.items() if s == "dev"})
         self.assertIn("eval", splits.values())
+
+    def test_data_version_is_current(self) -> None:
+        facts, saved = ra.clip_facts(ra.load_cases()), ra.load_dataset()
+        self.assertEqual(ra.data_changes(saved["clips"], facts), [], "영상이나 정답이 바뀌었다 — 자료 버전을 올린다: "
+                         'cd ai-server && python -m tests.rep_accuracy --new-data "바꾼 이유"')
+        self.assertEqual(ra._digest(facts), saved["history"][-1]["hash"])
+        self.assertTrue(all(c.pose_model for c in ra.load_cases()), "cases.csv 의 pose_model 이 비었다")
+
+    def test_changing_one_answer_makes_a_new_data_version(self) -> None:
+        cases, saved = list(ra.load_cases()), ra.load_dataset()
+        with self.assertRaises(ValueError):
+            ra.new_data_version(saved, ra.clip_facts(cases), "그대로", "2026-12-31")
+        cases[0] = replace(cases[0], truth=4)
+        entry = ra.new_data_version(saved, ra.clip_facts(cases[:-1]), "다시 셈", "2026-12-31")["history"][-1]
+        self.assertEqual(entry["version"], f"d{len(saved['history']) + 1}")
+        self.assertNotEqual(entry["hash"], saved["history"][-1]["hash"])
+        self.assertEqual(entry["changes"], [f"{ra.load_cases()[-1].clip} 제외", f"{cases[0].clip} 정답 5 → 4"])
+
+    def test_verify_explains_a_different_number(self) -> None:
+        made = {"data": "d1", "pose_model": "m", "rule": "r1", "commit": "a"}
+        old = {"provenance": made, "counts": {"a": {"15": 5}}}
+        self.assertEqual(ra.verify(old, {"a": {"15": 5}}, {**made, "commit": "b"}), [])
+        self.assertEqual(ra.verify(old, {"a": {"15": 4}}, {**made, "rule": "r2"}),
+                         ["a: {'15': 5} → {'15': 4}", "판정 규칙: r1 → r2"])
+
+    def test_interval_counts_clips_not_runs(self) -> None:
+        cases = [ra.Case(n, ra.DATA, True, "side", 1) for n in "ab"]
+        # 한 영상의 세 판이 함께 틀리면 구간은 0~100% 다. 여섯 판을 따로 셌다면 훨씬 좁게 나온다.
+        self.assertEqual(ra.interval(cases, {"a": dict.fromkeys("123", 1), "b": dict.fromkeys("123", 0)}), (0.0, 1.0))
+        self.assertIsNone(ra.interval(cases[:1], {"a": {"1": 1}}))
+
+    def test_results_csv_is_readable_by_the_report(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "results.csv"
+            ra.write_results(path, {"a": {"15": 3, "5": 2}})
+            self.assertEqual(accuracy_report.load_results(path), {"a": {"count": 3, "reps": {}, "status": "ok"}})
 
     def test_verdict(self) -> None:
         for truth, before, now, expected in ((5, 5, 5, "같음"), (5, 3, 4, "나아짐"), (5, 4, 3, "나빠짐"), (0, 0, 1, "나빠짐"),
