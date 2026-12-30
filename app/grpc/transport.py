@@ -71,8 +71,10 @@ _FALLBACK = {
 class RpcError(Exception):
     """내부 호출 실패. `code()`·`details()` 모양은 호출부의 재시도 판단이 쓰는 그대로다."""
 
-    def __init__(self, code: StatusCode | None = None, details: str = "") -> None:
+    def __init__(self, code: StatusCode | None = None, details: str = "", answered: bool = False) -> None:
         super().__init__(f"{code.value if code else '?'}: {details}")
+        # Spring 이 직접 낸 답인가. 시간 초과·연결 실패·앞단 프록시의 오류는 False 다.
+        self.answered = answered
         self._code = code
         self._details = details
 
@@ -106,7 +108,7 @@ class BackendStub:
         if res.status_code != 200:
             name = res.headers.get(STATUS_HEADER)
             code = StatusCode.__members__.get(name or "") or _FALLBACK.get(res.status_code, StatusCode.INTERNAL)
-            raise RpcError(code, res.text[:300])
+            raise RpcError(code, res.text[:300], answered=name is not None)
         return response_type.FromString(res.content)
 
     def SavePoseDataBatch(self, request, metadata=None, timeout=None):

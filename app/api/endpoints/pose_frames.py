@@ -164,6 +164,9 @@ def _process_batch(state, rule: ExerciseRule, req: PoseFramesRequest, now: float
 
     for frame_in in req.frames:
         t_ms = frame_in.t_ms
+        if state.received_max_t_ms is None or t_ms > state.received_max_t_ms:
+            state.received_max_t_ms = t_ms
+            state.received_frame_count += 1
 
         # ── 시각 규칙(§3) — 어기면 그 프레임만 건너뛰고 묶음 나머지는 계속 ──
         if state.device_last_t_ms is not None:

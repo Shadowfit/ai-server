@@ -22,6 +22,7 @@ from app.core.squat_analyzer import _torso_tilt_degrees
 from app.grpc import spring_client
 from app.grpc.correlation import ensure_correlation_id
 from app.grpc.correlation import wrap as correlation_wrap
+from app.grpc.rep_delivery import rep_delivery
 from app.grpc.result_spool import get_spool
 from app.grpc.session_sender import get_session_sender
 from app.grpc.spring_client import pose_line
@@ -75,6 +76,8 @@ def _send_later(session_id: int, fn, /, *args, **kwargs) -> None:
 def _send_pose_batch_later(session_id: int, pose_data_list: list) -> None:
     """회차 묶음을 전송 큐에 세우고, 아직 안 끝난 묶음이 있음을 `pose_line` 에 알린다 — 완료 통보가 앞지르지 않게."""
     send = spring_client.report_pose_data_batch
+    if pose_data_list:
+        rep_delivery.made(session_id, pose_data_list[0].rep_number)  # 줄에서 기다리는 동안에도 «아직 못 보냄» 으로 보이게 (#1454)
     # 줄에 세우기 전에 파일로 남긴다 — 줄에서 기다리거나 재시도하는 사이 AI 가 죽어도 이 회차를 잃지 않게(app/grpc/result_spool.py).
     spool = get_spool()
     saved = None
