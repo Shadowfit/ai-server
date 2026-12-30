@@ -44,14 +44,14 @@ def signals(reps: int, rejected: int, received: int, judged: int, score: float) 
             float(reps), score if tried else None]
 
 
-def drifted(recent: np.ndarray, base: np.ndarray, signal: str) -> bool:
+def drifted(recent: np.ndarray, base: np.ndarray, signal: str, z: float = Z) -> bool:
     """회원별 평균끼리 비교한다 — 한 사람이 여러 번 운동해도 한 사람으로 센다."""
     a, b = recent[~np.isnan(recent)], base[~np.isnan(base)]
     if min(len(a), len(b)) < MIN_MEMBERS:
         return False
     change = abs(a.mean() - b.mean())
     need = MIN_CHANGE[signal] * (abs(b.mean()) if signal in RELATIVE else 1)
-    return bool(change >= need and change >= Z * np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b)))
+    return bool(change >= need and change >= z * np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b)))
 
 
 # ── 망가뜨리기 ───────────────────────────────────────────────────────────
@@ -140,7 +140,7 @@ def _member_means(value: np.ndarray, member: np.ndarray, size: int) -> np.ndarra
 
 
 def live(table: np.ndarray, broken: np.ndarray | None, members: int, share: float, rng: np.random.Generator,
-         grow: float = 0.0, skew: np.ndarray | None = None) -> dict[str, int | None]:
+         grow: float = 0.0, skew: np.ndarray | None = None, z: float = Z) -> dict[str, int | None]:
     """날마다 비교해 신호별로 처음 울린 날(고장 난 날부터 센 값, 정상이면 재기 시작한 날부터). 안 울리면 None.
 
     회원마다 자주 쓰는 촬영 상황(영상) 하나가 있고, 운동하는 날에는 80% 그 상황, 20% 아무 상황이다. 하루에 운동할 확률은 3/7.
@@ -168,7 +168,7 @@ def live(table: np.ndarray, broken: np.ndarray | None, members: int, share: floa
         base = (day >= today - RECENT_DAYS - BASE_DAYS) & (day < today - RECENT_DAYS)
         for i, s in enumerate(SIGNALS):
             if first[s] is None and drifted(_member_means(value[recent, i], member[recent], members),
-                                            _member_means(value[base, i], member[base], members), s):
+                                            _member_means(value[base, i], member[base], members), s, z):
                 first[s] = today - start
     return first
 
@@ -181,7 +181,7 @@ def _simulate(job: tuple) -> dict:
     limit = 14 if broken is not None else DAYS
     any_day = [min((d for d in f.values() if d is not None), default=None) for f in seen]
     caught = [d for d in any_day if d is not None and d <= limit]
-    return {"break": key, "title": title, "members": members, "share": share, "runs": runs, "fired": len(caught) / runs,
+    return {"break": key, "title": title, "members": members, "share": share, "runs": runs, "z": extra.get("z", Z), "fired": len(caught) / runs,
             "median_day": float(np.median(caught)) if caught else None,
             "by_signal": {s: sum(f[s] is not None and f[s] <= limit for f in seen) / runs for s in SIGNALS}}
 
@@ -203,13 +203,17 @@ def main() -> None:
         jobs += [(title, "none", m, 0.0, a.runs * 3, tables["none"], None, extra) for m in a.members for title, extra in (
             ("정상", {}), ("회원 절반이 새로 들어옴", {"grow": .5}),
             ("회원 절반이 새로 들어오고 모두 안내와 다른 방향으로 찍음", {"grow": .5, "skew": hard}))]
+        # 기준 배수를 바꾸면 얼마나 더 잡고 얼마나 더 잘못 울리는지. 배수마다 같은 난수를 쓴다.
+        jobs += [(BREAKS[k][0], k, m, share, a.runs * (3 if k == "none" else 1), tables["none"], None if k == "none" else tables[k], {"z": z})
+                 for z in (2.5, 3.0, 3.5) for m in (30, 100) for k, share in (
+                     ("none", 0.0), ("half_rate", 1.0), ("bias_24", 1.0), ("jitter_4", 1.0), ("shift_joints", .3), ("hide_20", .3))]
         rows = list(pool.map(_simulate, jobs))
     print("| 망가뜨린 것 | " + " | ".join(SIGNALS) + " |\n|---" + "|---:" * len(SIGNALS) + "|")
     for k, (title, _) in BREAKS.items():
         print(f"| {title} | " + " | ".join(f"{np.nanmean(tables[k][..., i]):.2f}" for i in range(len(SIGNALS))) + " |")
-    print("\n| 상황 | 회원 | 고장 난 비율 | 울림 | 걸린 날(중앙값) | " + " | ".join(SIGNALS) + " |\n|---" + "|---:" * (4 + len(SIGNALS)) + "|")
+    print("\n| 배수 | 상황 | 회원 | 고장 난 비율 | 울림 | 걸린 날(중앙값) | " + " | ".join(SIGNALS) + " |\n|---" + "|---:" * (5 + len(SIGNALS)) + "|")
     for r in rows:
-        print(f"| {r['title']} | {r['members']} | {r['share']:.0%} | {r['fired']:.0%} | {r['median_day']} | "
+        print(f"| {r['z']} | {r['title']} | {r['members']} | {r['share']:.0%} | {r['fired']:.0%} | {r['median_day']} | "
               + " | ".join(f"{r['by_signal'][s]:.0%}" for s in SIGNALS) + " |")
     if a.out:
         a.out.write_text(json.dumps({"seed": SEED, "runs": a.runs, "outcomes": raw, "rows": rows}, ensure_ascii=False,
