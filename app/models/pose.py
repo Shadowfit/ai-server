@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 
 class PoseSkipReason(StrEnum):
@@ -44,6 +44,10 @@ class Landmark(BaseModel):
     y: float = Field(description="정규화된 y 좌표 (0~1)")
     z: float = Field(description="깊이 좌표")
     visibility: float = Field(description="감지 신뢰도 (0~1)")
+
+
+# 33개를 한 번에 만든다 — Landmark(...) 를 관절마다 부르는 것보다 CPU 를 덜 쓴다(좌표 경로에서 프레임마다 돈다).
+_LANDMARK_LIST = TypeAdapter(list[Landmark])
 
 
 class LungeProgress(BaseModel):
@@ -103,7 +107,9 @@ class DeviceFrame(BaseModel):
     def landmarks(self) -> list["Landmark"] | None:
         if self.lm is None:
             return None
-        return [Landmark(index=i, x=x, y=y, z=z, visibility=v) for i, (x, y, z, v) in enumerate(self.lm)]
+        return _LANDMARK_LIST.validate_python(
+            [{"index": i, "x": x, "y": y, "z": z, "visibility": v} for i, (x, y, z, v) in enumerate(self.lm)]
+        )
 
 
 class PoseFramesRequest(BaseModel):

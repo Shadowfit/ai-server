@@ -1,6 +1,6 @@
 """관절 각도 계산 모듈."""
 
-import numpy as np
+import math
 
 from app.models.pose import Landmark
 from app.utils.constants import EXERCISE_ANGLES, LANDMARK
@@ -20,14 +20,13 @@ def calculate_angle(a: Landmark, b: Landmark, c: Landmark, image_aspect_ratio: f
         각도 (0~180도)
     """
     ar = image_aspect_ratio if image_aspect_ratio and image_aspect_ratio > 0 else 1.0
-    vec_ba = np.array([(a.x - b.x) * ar, a.y - b.y])
-    vec_bc = np.array([(c.x - b.x) * ar, c.y - b.y])
+    ux, uy = (a.x - b.x) * ar, a.y - b.y
+    vx, vy = (c.x - b.x) * ar, c.y - b.y
 
-    cosine = np.dot(vec_ba, vec_bc) / (
-        np.linalg.norm(vec_ba) * np.linalg.norm(vec_bc) + 1e-8
-    )
-    cosine = np.clip(cosine, -1.0, 1.0)
-    return float(np.degrees(np.arccos(cosine)))
+    # 숫자 둘짜리 벡터라 numpy 를 쓰지 않는다 — 배열을 만드는 비용이 계산보다 크다.
+    cosine = (ux * vx + uy * vy) / (math.sqrt(ux * ux + uy * uy) * math.sqrt(vx * vx + vy * vy) + 1e-8)
+    # 인자 순서를 바꾸지 말 것: cosine 을 앞에 둬야 NaN 이 NaN 으로 남는다(뒤에 두면 0도가 된다).
+    return math.degrees(math.acos(max(min(cosine, 1.0), -1.0)))
 
 
 def extract_angles(
