@@ -29,10 +29,14 @@ class AngleCycle:
     min_rep_sec: float = 0.6
     max_gap_sec: float = 1.2
     smoothing_sec: float = 0.06
+    # 어깨→골반 선이 바닥과 이루는 각이 이 이하일 때만 센다(푸시업처럼 엎드려 하는 종목). None 이면 안 본다.
+    max_torso_slope: float | None = None
 
     def __post_init__(self) -> None:
         if not self.joints or not 0 < self.flexed_angle < self.extended_angle < 180:
             raise ValueError("관절이 있어야 하고 0 < flexed_angle < extended_angle < 180 이어야 한다")
+        if self.max_torso_slope is not None and not 0 < self.max_torso_slope < 90:
+            raise ValueError("max_torso_slope 는 0 과 90 사이여야 한다")
 
 
 @dataclass
@@ -84,6 +88,13 @@ class StreamingAngleCycleAnalyzer:
             state.current_rep_frames.clear()
             return None, None, None, None, None
         angles, raw = measured
+        if rule.max_torso_slope is not None:
+            slope = self._torso_slope(landmarks, image_aspect_ratio)
+            if slope is None or slope > rule.max_torso_slope:
+                s.invalidate()
+                state.current_rep_frames.clear()
+                # 자세가 다른 것은 «안 보임» 이 아니다 — 각도를 돌려줘 LOW_VISIBILITY 로 새지 않게 한다.
+                return (None if slope is None else angles), None, None, None, None
         s.angle = raw if s.angle is None else s.angle + (1.0 - math.exp(-dt / rule.smoothing_sec)) * (raw - s.angle)
 
         reached = s.angle >= rule.extended_angle if s.flexed else s.angle <= rule.flexed_angle
@@ -122,3 +133,16 @@ class StreamingAngleCycleAnalyzer:
             except ValueError:
                 continue
         return (angles, sum(angles) / len(angles)) if angles else None
+
+    def _torso_slope(self, landmarks: list[Landmark], aspect: float) -> float | None:
+        """어깨→골반 선이 바닥과 이루는 각(0 = 누움, 90 = 섬). 보이는 쪽의 평균, 어느 쪽도 안 보이면 None."""
+        by_index = {lm.index: lm for lm in landmarks}
+        slopes = []
+        for side in ("LEFT", "RIGHT"):
+            shoulder, hip = by_index.get(LANDMARK[f"{side}_SHOULDER"]), by_index.get(LANDMARK[f"{side}_HIP"])
+            if shoulder is None or hip is None or not min(shoulder.visibility, hip.visibility) >= self.rule.visibility:
+                continue
+            dx, dy = abs(shoulder.x - hip.x) * aspect, abs(shoulder.y - hip.y)
+            if math.isfinite(dx) and math.isfinite(dy) and (dx or dy):
+                slopes.append(math.degrees(math.atan2(dy, dx)))
+        return sum(slopes) / len(slopes) if slopes else None

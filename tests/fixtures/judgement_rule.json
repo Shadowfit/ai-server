@@ -7,9 +7,9 @@
   "files": {
     "app/api/endpoints/frame_common.py": "4974a025f957f380",
     "app/api/endpoints/pose_frames.py": "8708abc037644bfb",
-    "app/core/analyzer_registry.py": "080546cee01cb8c6",
+    "app/core/analyzer_registry.py": "43585db4513f1ddf",
     "app/core/angle_calculator.py": "5dd63699307adc28",
-    "app/core/angle_cycle_analyzer.py": "59db0bf558dcb752",
+    "app/core/angle_cycle_analyzer.py": "3c113f904d0bd28f",
     "app/core/dtw_calculator.py": "601add9af2820183",
     "app/core/form_checks.py": "8e335e0b494764c0",
     "app/core/lunge_analyzer.py": "74debece417ce4a9",

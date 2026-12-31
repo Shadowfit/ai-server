@@ -86,8 +86,8 @@ def test_매핑에_없는_id_는_None():
     assert resolve_exercise_type(9999) is None
 
 
-def test_지원_목록에_스쿼트와_런지가_들어_있다():
-    assert supported_exercise_types() == ["lunge", "squat"]
+def test_지원_목록():
+    assert supported_exercise_types() == ["lunge", "push_up", "squat"]
 
 
 def test_각도_정의만_있는_종목은_통과하지_않는다():

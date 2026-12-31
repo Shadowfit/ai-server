@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.core.angle_cycle_analyzer import StreamingAngleCycleAnalyzer
+from app.core.angle_cycle_analyzer import AngleCycle, StreamingAngleCycleAnalyzer
 from app.core.lunge_analyzer import StreamingLungeAnalyzer
 from app.core.squat_analyzer import StreamingSquatAnalyzer
 
@@ -46,6 +46,11 @@ RULES: dict[str, ExerciseRule] = {
     "squat": ExerciseRule(StreamingSquatAnalyzer("squat"),
                           scores_sync=True, counts_rejected=True, detects_form_defects=True),
     "lunge": ExerciseRule(StreamingLungeAnalyzer()),
+    # ⚠️ 문턱 셋은 Claude 선택(사용자 미확정)이고 실제 푸시업 영상으로 확인하지 않았다. 그래서 DB 에서 꺼 둔다(V67).
+    # 근거와 켜는 순서: docs/decisions/push-up-repetition-counting.md
+    "push_up": ExerciseRule(StreamingAngleCycleAnalyzer(AngleCycle(
+        joints=(("LEFT_SHOULDER", "LEFT_ELBOW", "LEFT_WRIST"), ("RIGHT_SHOULDER", "RIGHT_ELBOW", "RIGHT_WRIST")),
+        flexed_angle=100, extended_angle=150, max_torso_slope=45))),
 }
 
 # 종목 코드를 안 보내는 구버전 Spring 용. 시드 id(V2__seed_master_data.sql) — 새 종목은 여기 넣지 않는다.
