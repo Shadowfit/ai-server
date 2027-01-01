@@ -1,6 +1,6 @@
 """구간마다 하나씩 일부러 잃게 하고, 관리자 조회가 그 구간을 맞히는지 본다 (#1454).
 
-실제 백엔드·AI 서버·MySQL 이 떠 있어야 한다. AI 의 BACKEND_HTTP_URL 은 이 스크립트가 여는 프록시(--proxy-port)를 가리키고,
+실제 백엔드·AI 서버·MySQL 이 떠 있어야 한다. AI 의 BACKEND_GRPC_ADDRESS 는 이 스크립트가 여는 프록시(--proxy-port)를 가리키고,
 늦은 재시도는 꺼 둔다(POSE_RETRY_WINDOW_SEC=0). 켜 두면 끊긴 회차를 10분 동안 다시 보내 결과가 늦게 나온다.
 
   세션 1 정상 · 2 정상(끝낼 때 보내던 묶음이 있음) · 3 휴대폰→AI 에서 묶음을 버림 · 4 AI→백엔드 연결을 끊음(2회)
@@ -15,59 +15,56 @@ import json
 import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ThreadPoolExecutor
 
+import grpc
 import httpx
 
 import exercise_pb2
 
-# AI 가 부르는 백엔드 경로. 이 밖의 것은 넘기지 않는다.
-PATHS = ("/internal/ai/pose-batch", "/internal/ai/complete", "/internal/ai/rejected-attempt", "/internal/ai/feedback-batch")
 DROP: dict[int, int] = {}  # 세션 → 백엔드로 보내지 않을 회차
 
 
-def open_proxy(port: int, backend: str) -> None:
-    client = httpx.Client(base_url=backend, trust_env=False, timeout=30)
+def open_proxy(port: int, backend: str) -> grpc.Server:
+    """AI → 백엔드 gRPC 를 그대로 넘기되, DROP 에 적힌 좌표 묶음은 백엔드에 닿지 않은 것처럼 실패시킨다."""
+    channel = grpc.insecure_channel(backend)
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            path = next((p for p in PATHS if p == self.path), None)
-            if path is None:
-                self.send_error(404)
-                return
-            if path == PATHS[0]:
-                batch = exercise_pb2.PoseDataBatchRequest.FromString(body)
-                if DROP.get(batch.session_id) == batch.pose_data[0].rep_number:
-                    self.close_connection = True
-                    self.connection.close()  # 답 없이 끊는다
-                    return
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length", "connection")}
-            res = client.post(path, content=body, headers=headers)
-            self.send_response(res.status_code)
-            for key in ("X-Rpc-Status", "Content-Type"):
-                if key in res.headers:
-                    self.send_header(key, res.headers[key])
-            self.send_header("Content-Length", str(len(res.content)))
-            self.end_headers()
-            self.wfile.write(res.content)
+    class Forward(grpc.GenericRpcHandler):
+        def service(self, details):
+            method = details.method
 
-        def log_message(self, *args) -> None:
-            pass
+            def unary(body: bytes, context) -> bytes:
+                if method.endswith("/SavePoseDataBatch"):
+                    batch = exercise_pb2.PoseDataBatchRequest.FromString(body)
+                    if DROP.get(batch.session_id) == batch.pose_data[0].rep_number:
+                        context.abort(grpc.StatusCode.UNAVAILABLE, "일부러 끊음")
+                metadata = [(k, v) for k, v in context.invocation_metadata()
+                            if k != "user-agent" and not k.startswith("grpc-")]
+                try:
+                    return channel.unary_unary(method)(body, metadata=metadata, timeout=30)
+                except grpc.RpcError as e:
+                    context.abort(e.code(), e.details())
 
-    threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever, daemon=True).start()
+            # 직렬화기를 주지 않으면 본문이 바이트 그대로 오간다
+            return grpc.unary_unary_rpc_method_handler(unary)
+
+    server = grpc.server(ThreadPoolExecutor(max_workers=16), handlers=[Forward()])
+    server.add_insecure_port(f"127.0.0.1:{port}")
+    server.start()
+    return server
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--spring", default="http://127.0.0.1:18080")
     p.add_argument("--ai", default="http://127.0.0.1:18000")
+    p.add_argument("--spring-grpc", default="127.0.0.1:6565")
     p.add_argument("--proxy-port", type=int, default=18081)
     p.add_argument("--mysql-container", required=True)
     p.add_argument("--landmarks", default="../frontend/lib/motion/fixtures/squat_normal_01.json")
     p.add_argument("--repeat", type=int, default=3)
     args = p.parse_args()
-    open_proxy(args.proxy_port, args.spring)
+    proxy = open_proxy(args.proxy_port, args.spring_grpc)  # noqa: F841 — 참조를 놓으면 서버가 닫힌다
     http = httpx.Client(timeout=30, trust_env=False)
 
     def sql(statement: str) -> str:

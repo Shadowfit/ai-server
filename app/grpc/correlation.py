@@ -23,6 +23,7 @@ import re
 import uuid
 from contextvars import ContextVar
 
+import grpc
 
 from app.observability import frame_stage
 
@@ -104,6 +105,34 @@ def wrap(fn):
     return runner
 
 
+class CorrelationServerInterceptor(grpc.ServerInterceptor):
+    """[Spring → AI] metadata 의 correlation id 를 핸들러 실행 컨텍스트에 심는다."""
+
+    def intercept_service(self, continuation, handler_call_details):
+        metadata = dict(handler_call_details.invocation_metadata or ())
+        correlation_id = sanitize(metadata.get(METADATA_KEY)) or new_correlation_id("ai-in")
+
+        handler = continuation(handler_call_details)
+        if handler is None or handler.unary_unary is None:
+            # 이 서버의 RPC 는 전부 unary_unary — 그 외 타입은 감싸지 않고 그대로 통과시킨다.
+            return handler
+
+        inner = handler.unary_unary
+
+        def wrapper(request, context):
+            token = _correlation_id.set(correlation_id)
+            try:
+                return inner(request, context)
+            finally:
+                _correlation_id.reset(token)
+
+        return grpc.unary_unary_rpc_method_handler(
+            wrapper,
+            request_deserializer=handler.request_deserializer,
+            response_serializer=handler.response_serializer,
+        )
+
+
 class CorrelationHttpMiddleware:
     """[프론트 → AI 직결, 분기 H2] HTTP 프레임 경로(`/pose` 등) 전용.
 
@@ -130,12 +159,7 @@ class CorrelationHttpMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        if scope.get("path", "").startswith("/internal/"):
-            # Spring → AI 내부 호출은 부른 쪽의 id 를 물려받는다.
-            given = dict(scope.get("headers") or ()).get(METADATA_KEY.encode("latin-1"))
-            _correlation_id.set(sanitize(given.decode("latin-1") if given else None) or new_correlation_id("ai-in"))
-        else:
-            _correlation_id.set(new_correlation_id("ai-http"))
+        _correlation_id.set(new_correlation_id("ai-http"))
         # 가장 바깥이라 도착 시각을 여기서 찍는다 — 인증·CORS 가 무는 시간도 `wait` 안에 든다
         # (frame_path.FramePathMiddleware 가 «가장 바깥» 을 고른 것과 같은 이유).
         frame_stage.stamp_arrival()

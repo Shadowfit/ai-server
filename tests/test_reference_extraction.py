@@ -226,7 +226,7 @@ def test_send_reference_failure_는_같은_RPC_에_사유만_싣는다():
     assert request.exercise_id == 3
     assert request.error_message == REFERENCE_MSG_NO_PERSON
     assert len(request.extracted_poses) == 0
-    assert seen["timeout"] == settings.BACKEND_RPC_TIMEOUT_SECONDS
+    assert seen["timeout"] == settings.BACKEND_GRPC_TIMEOUT_SECONDS
 
 
 # ─── 5. 실영상 — 45° 3D 마네킹 스쿼트 (있을 때만) ─────────────────────────────

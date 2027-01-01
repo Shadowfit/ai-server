@@ -18,38 +18,38 @@ class Settings(BaseSettings):
     # 기본 10은 여전히 «측정된 적정값»이 아니라 배포 중인 값 그대로다 — 바뀌면 여기 주석도
     # 갱신할 것. loadtest/measure_grpc_threadpool_sizing_reattach.py --max-workers 로
     # 실측 스윕 시 이 값을 오버라이드한다.
-    RPC_MAX_WORKERS: int = 10
+    GRPC_MAX_WORKERS: int = 10
 
-    # AI → Spring CompleteAnalysis 콜백 스레드 상한 (#614). 0 이면 RPC_MAX_WORKERS 와 같게.
+    # AI → Spring CompleteAnalysis 콜백 스레드 상한 (#614). 0 이면 GRPC_MAX_WORKERS 와 같게.
     #
     # 예전엔 StopAnalysis 마다 상한 없이 스레드를 만들었다 — Spring 이 느리면 콜백 하나가 재시도
     # 3회 × 5초를 붙잡고, 그동안 완료가 몰리면 스레드가 수백 개(EC2 실측 90초에 450개 초과)로 불어
     # logging 전역 락 경합으로 gRPC 워커 전체가 묶였다.
     #
-    # 기본값을 RPC_MAX_WORKERS 에 묶는 근거: 콜백은 StopAnalysis 한 건당 한 번이고, StopAnalysis 는
+    # 기본값을 GRPC_MAX_WORKERS 에 묶는 근거: 콜백은 StopAnalysis 한 건당 한 번이고, StopAnalysis 는
     # gRPC 워커 수 이상 동시에 처리되지 않는다. Spring 이 정상(p95 213ms)이면 콜백 하나가 0.3초
     # 안팎이라 이 수로 초당 수십 건을 소화한다 — 세션이 분 단위로 지속되는 이 앱의 완료율보다
     # 자릿수로 크다. 그보다 많은 스레드가 «필요» 해지는 건 Spring 이 느릴 때뿐인데, 그때 늘리는
     # 것이 정확히 위 실패 경로다. 넘치는 콜백은 큐에서 기다린다(큐 깊이는 게이지로 노출).
-    # ⚠️ 실측으로 고른 수는 아니다 — RPC_MAX_WORKERS 가 바뀌면 같이 따라간다.
+    # ⚠️ 실측으로 고른 수는 아니다 — GRPC_MAX_WORKERS 가 바뀌면 같이 따라간다.
     # 음수는 기동 시 거부한다 — 안 그러면 첫 StopAnalysis 가 세션을 이미 지운 뒤 CallbackPool(-1) 에서
     # ValueError 로 죽어 콜백이 제출되지 않는다(CodeRabbit, PR #757).
     COMPLETE_CALLBACK_WORKERS: int = Field(default=0, ge=0)
 
     def complete_callback_workers(self) -> int:
-        return self.COMPLETE_CALLBACK_WORKERS or self.RPC_MAX_WORKERS
+        return self.COMPLETE_CALLBACK_WORKERS or self.GRPC_MAX_WORKERS
 
     # rep 마다의 AI → Spring 전송(SavePoseDataBatch·피드백 재전송·미인정 기록)을 응답 뒤에서 보내는 스레드 수 (#676).
-    # 0 이면 RPC_MAX_WORKERS 와 같게 — 위 COMPLETE_CALLBACK_WORKERS 와 같은 근거다(Spring 이 정상이면 전송 하나가
+    # 0 이면 GRPC_MAX_WORKERS 와 같게 — 위 COMPLETE_CALLBACK_WORKERS 와 같은 근거다(Spring 이 정상이면 전송 하나가
     # 수 ms 라 이 수로 넉넉하고, 더 필요해지는 건 Spring 이 느릴 때뿐인데 그때 늘리는 것이 #614 의 실패 경로다).
     # 세션끼리는 작업 하나씩 번갈아 돈다(app/grpc/session_sender.py). ⚠️ 실측으로 고른 수는 아니다.
     REP_SEND_WORKERS: int = Field(default=0, ge=0)
 
     def rep_send_workers(self) -> int:
-        return self.REP_SEND_WORKERS or self.RPC_MAX_WORKERS
+        return self.REP_SEND_WORKERS or self.GRPC_MAX_WORKERS
 
     # 세션 종료 때 CompleteAnalysis 를 보내기 전에, 그 세션의 남은 rep 전송이 끝나기를 기다리는 상한(초) (#676).
-    # 근거: 전송 하나의 최악이 3회 × BACKEND_RPC_TIMEOUT_SECONDS(5초) + 백오프 4초 = 19초이고, 종료 직전에 남는 것은
+    # 근거: 전송 하나의 최악이 3회 × BACKEND_GRPC_TIMEOUT_SECONDS(5초) + 백오프 4초 = 19초이고, 종료 직전에 남는 것은
     # 보통 마지막 rep 의 묶음 하나와 피드백 재전송이다 — 그 하나가 끝까지 재시도할 시간에 여유를 둔 값이다.
     # 넘기면 기다리지 않고 완료 보고를 보낸다(완료 보고를 잃는 쪽이 rep 하나를 늦게 보내는 쪽보다 나쁘다). 0 이면 안 기다린다.
     STOP_SEND_DRAIN_TIMEOUT_SEC: float = Field(default=30.0, ge=0)
@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     #    옛 .env 에 이 변수가 남아 있어도 아래 `extra: ignore` 라 무시된다.
 
     # Spring gRPC 서버 주소 (콜백 대상)
-    BACKEND_HTTP_URL: str = "http://shadowfit-backend:8080"
+    BACKEND_GRPC_ADDRESS: str = "shadowfit-backend:6565"
     # 🔴 AI → Spring 호출의 데드라인(초). #206 결함 A — 이 값이 없던 동안 grpc-python 의
     #    기본값은 None(**무한 대기**)이었고, 그래서 「3회 시도 · worst-case 4초」라는 재시도
     #    계약이 성립하지 않았다: Spring 이 hang 하면 첫 시도가 영영 안 끝나 루프가 한 번도 안 돈다.
@@ -140,9 +140,10 @@ class Settings(BaseSettings):
     #    ⚠️ 이건 «지연 예산» 이 아니라 **«hang 을 잡는 그물»** 이다. 앱 경로 실측에서 관측된
     #    p95 는 동거 조건에서 213ms 였다(loadtest/results/r276-backoff-sweep-aws-2026-08-23) —
     #    5초는 그 20배가 넘는다. 예산으로 쓰려면 따로 재고 따로 정해야 한다.
-    BACKEND_RPC_TIMEOUT_SECONDS: float = 5.0
+    BACKEND_GRPC_TIMEOUT_SECONDS: float = 5.0
 
     # FastAPI gRPC 서버 포트
+    AI_GRPC_PORT: int = 8585
 
     # CORS 허용 출처
     CORS_ORIGINS: list[str] = ["*"]

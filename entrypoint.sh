@@ -12,7 +12,7 @@
 # (${AI_WORKER_COUNT})를 읽으므로 여기서 값을 바꾸는 것만으로 둘이 같이 움직인다
 # (docs/decisions/ai-channel-pool-hardening.md).
 #
-# 포트는 base(8000) + 워커 인덱스로 산술 유도한다 — 목록을 손으로 안 늘린다.
+# 포트는 base(HTTP 8000·gRPC 8585) + 워커 인덱스로 산술 유도한다 — 목록을 손으로 안 늘린다.
 #
 # 🔴 nginx-ai(default.conf)는 이 변수를 못 읽는다(정적 설정 파일이라 반복문이 없음).
 # 대신 base+인덱스 공식을 그대로 믿고 워커 0~9 자리를 미리 다 열어뒀다 — AI_WORKER_COUNT 가
@@ -42,6 +42,7 @@ set -u
 
 WORKER_COUNT="${AI_WORKER_COUNT:-3}"
 HTTP_BASE_PORT=8000
+GRPC_BASE_PORT=8585
 RESTART_LIMIT="${AI_WORKER_RESTART_LIMIT:-5}"
 RESTART_WINDOW_SECONDS="${AI_WORKER_RESTART_WINDOW_SECONDS:-60}"
 # 바로 다시 띄우면 포트가 아직 안 풀렸거나 원인이 그대로라 같은 자리에서 즉시 또 죽는다.
@@ -55,10 +56,10 @@ log() { echo "[entrypoint] $*" >&2; }
 
 start_worker() {
   local i=$1
-  AI_WORKER_COUNT="$WORKER_COUNT" AI_WORKER_INDEX="$i" \
+  AI_GRPC_PORT="$((GRPC_BASE_PORT + i))" AI_WORKER_COUNT="$WORKER_COUNT" AI_WORKER_INDEX="$i" \
     uvicorn app.main:app --host 0.0.0.0 --port "$((HTTP_BASE_PORT + i))" &
   WORKER_PID[$i]=$!
-  log "워커 $i 기동 pid=$! http=$((HTTP_BASE_PORT + i))"
+  log "워커 $i 기동 pid=$! http=$((HTTP_BASE_PORT + i)) grpc=$((GRPC_BASE_PORT + i))"
 }
 
 stop_all() {
