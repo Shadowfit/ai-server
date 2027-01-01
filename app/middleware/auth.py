@@ -27,10 +27,9 @@ from __future__ import annotations
 
 import hmac
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import settings
 
@@ -60,39 +59,46 @@ def token_matches(given: str | None, expected: str | None) -> bool:
     return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
-class InternalAuthMiddleware(BaseHTTPMiddleware):
+class InternalAuthMiddleware:
+    """순수 ASGI 로 쓴다 — `BaseHTTPMiddleware` 는 검사 없이 통과시키는 요청에도 태스크·메모리 스트림을 만든다.
+
+    좌표 경로는 여기서 하는 일이 없는데 그 비용만 냈다(`CorrelationHttpMiddleware` 와 같은 이유).
+    """
+
     def __init__(
         self,
         app: ASGIApp,
         public_paths: frozenset[str] = PUBLIC_PATHS,
         session_paths: frozenset[str] = SESSION_PATHS,
     ):
-        super().__init__(app)
+        self.app = app
         self._public_paths = public_paths
         self._session_paths = session_paths
 
-    async def dispatch(self, request: Request, call_next) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        rejection = self._rejection(scope) if scope["type"] == "http" else None
+        if rejection is None:
+            await self.app(scope, receive, send)
+            return
+        await JSONResponse(status_code=401, content={"detail": rejection})(scope, receive, send)
+
+    def _rejection(self, scope: Scope) -> str | None:
+        """거절 사유. 통과면 None."""
         # CORS preflight (OPTIONS) 와 공개 경로는 인증 우회
         # CORSMiddleware 가 먼저 처리해 여기까지 안 오는 게 정상이지만 방어적으로 둠
-        path = request.url.path
-        if request.method == "OPTIONS" or path in self._public_paths:
-            return await call_next(request)
+        path = scope["path"]
+        if scope["method"] == "OPTIONS" or path in self._public_paths:
+            return None
 
         # 프레임 경로는 핸들러가 세션 소유권(nonce)으로 판정한다. 헤더는 보지 않는다 —
         # 옛 앱이 보내는 Authorization 헤더가 있어도 무시한다(호환).
         if path in self._session_paths:
-            return await call_next(request)
+            return None
 
-        auth_header = request.headers.get("Authorization", "")
+        auth_header = Headers(scope=scope).get("authorization", "")
         if not auth_header.startswith("Bearer "):
-            return JSONResponse(
-                status_code=401, content={"detail": "Missing bearer token"}
-            )
+            return "Missing bearer token"
 
-        token = auth_header[len("Bearer ") :]
-        if not token_matches(token, settings.INTERNAL_API_TOKEN):
-            return JSONResponse(
-                status_code=401, content={"detail": "Invalid token"}
-            )
-
-        return await call_next(request)
+        if not token_matches(auth_header[len("Bearer ") :], settings.INTERNAL_API_TOKEN):
+            return "Invalid token"
+        return None

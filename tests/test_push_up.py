@@ -4,6 +4,7 @@ import gzip
 import json
 import math
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from app.core.analyzer_registry import get_rule, resolve_exercise_type
@@ -72,7 +73,7 @@ class PushUpTest(unittest.TestCase):
         self.assertEqual(_run(frames)[0], 1)
 
     def test_hidden_hips_are_reported_as_low_visibility(self) -> None:
-        lms = [lm.model_copy(update={"visibility": 0.1}) if lm.index in (23, 24) else lm for lm in _body(170, 15)]
+        lms = [replace(lm, visibility=0.1) if lm.index in (23, 24) else lm for lm in _body(170, 15)]
         self.assertEqual(_run([(0.0, lms)])[1], [(None,) * 5])
 
     def test_real_squats_and_lunges_are_not_push_ups(self) -> None:

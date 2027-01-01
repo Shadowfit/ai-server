@@ -1,9 +1,10 @@
 """포즈 관련 Pydantic 모델."""
 
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field
 
 
 class PoseSkipReason(StrEnum):
@@ -36,18 +37,17 @@ class PoseSkipReason(StrEnum):
     UNSUPPORTED_EXERCISE = "UNSUPPORTED_EXERCISE"
 
 
-class Landmark(BaseModel):
+# pydantic 모델이 아닌 이유: 좌표 경로에서 프레임마다 33개를 만든다. 값 검증은 만들기 전에 끝난다
+# (앱 좌표는 DeviceFrame, 기준 좌표는 _parse_reference_poses) — 여기서 다시 하지 않는다.
+@dataclass(slots=True)
+class Landmark:
     """MediaPipe 관절 랜드마크."""
 
     index: int
-    x: float = Field(description="정규화된 x 좌표 (0~1)")
-    y: float = Field(description="정규화된 y 좌표 (0~1)")
-    z: float = Field(description="깊이 좌표")
-    visibility: float = Field(description="감지 신뢰도 (0~1)")
-
-
-# 33개를 한 번에 만든다 — Landmark(...) 를 관절마다 부르는 것보다 CPU 를 덜 쓴다(좌표 경로에서 프레임마다 돈다).
-_LANDMARK_LIST = TypeAdapter(list[Landmark])
+    x: Annotated[float, Field(description="정규화된 x 좌표 (0~1)")]
+    y: Annotated[float, Field(description="정규화된 y 좌표 (0~1)")]
+    z: Annotated[float, Field(description="깊이 좌표")]
+    visibility: Annotated[float, Field(description="감지 신뢰도 (0~1)")]
 
 
 class LungeProgress(BaseModel):
@@ -107,9 +107,7 @@ class DeviceFrame(BaseModel):
     def landmarks(self) -> list["Landmark"] | None:
         if self.lm is None:
             return None
-        return _LANDMARK_LIST.validate_python(
-            [{"index": i, "x": x, "y": y, "z": z, "visibility": v} for i, (x, y, z, v) in enumerate(self.lm)]
-        )
+        return [Landmark(i, x, y, z, v) for i, (x, y, z, v) in enumerate(self.lm)]
 
 
 class PoseFramesRequest(BaseModel):
