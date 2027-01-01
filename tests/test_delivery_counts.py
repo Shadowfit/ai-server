@@ -2,12 +2,12 @@
 import contextvars
 from unittest import mock
 
-import httpx
+import grpc
 import pytest
 
 import exercise_pb2
 from app.api.endpoints import pose_frames
-from app.grpc import spring_client, transport
+from app.grpc import spring_client
 from app.grpc.rep_delivery import RepDelivery, rep_delivery
 from app.grpc.session_state import get_registry
 from tests import frames_driver
@@ -23,8 +23,10 @@ def _clean():
     get_registry().remove(SID)
 
 
-def _stub(handler) -> transport.BackendStub:
-    return transport.BackendStub(httpx.Client(base_url="http://spring", transport=httpx.MockTransport(handler)))
+def _stub(handler):
+    stub = mock.Mock()
+    stub.SavePoseDataBatch.side_effect = handler
+    return stub
 
 
 def _batch(rep: int) -> list:
@@ -39,27 +41,39 @@ def _send(rep: int, handler) -> None:
         contextvars.copy_context().run(spring_client.report_pose_data_batch, SID, _batch(rep))
 
 
-def _ok(_req):
-    return httpx.Response(200, content=exercise_pb2.PoseDataResponse(success=True).SerializeToString())
+class _Failure(grpc.RpcError):
+    def __init__(self, code):
+        super().__init__()
+        self._code = code
+
+    def code(self):
+        return self._code
+
+    def details(self):
+        return self._code.name
 
 
-def _refused(_req):
-    return httpx.Response(500, headers={"X-Rpc-Status": "INTERNAL"}, text="저장 못 함")
+def _ok(*_args, **_kwargs):
+    return exercise_pb2.PoseDataResponse(success=True)
 
 
-def _proxy_error(_req):
-    return httpx.Response(502, text="bad gateway")
+def _refused(*_args, **_kwargs):
+    raise _Failure(grpc.StatusCode.INTERNAL)
 
 
-def _down(_req):
-    raise httpx.ConnectError("refused")
+def _timed_out(*_args, **_kwargs):
+    raise _Failure(grpc.StatusCode.DEADLINE_EXCEEDED)
+
+
+def _down(*_args, **_kwargs):
+    raise _Failure(grpc.StatusCode.UNAVAILABLE)
 
 
 def test_회차마다_보냄_답없음_거절을_가른다():
     _send(1, _ok)
     _send(2, _down)
     _send(3, _refused)
-    _send(4, _proxy_error)  # 앞단 프록시의 오류는 Spring 의 답이 아니다
+    _send(4, _timed_out)  # 시간 초과는 Spring 의 답이 아니다
     d = spring_client.build_complete_request(SID, 4, 80.0, frames=(100, 90, True)).delivery
     assert list(d.reps_no_answer) == [2, 4]
     assert (d.frames_received, d.frames_judged, d.frames_whole, d.first_rep_number) == (100, 90, True, 1)

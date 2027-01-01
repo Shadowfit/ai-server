@@ -18,7 +18,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from app.grpc import transport as grpc
+import grpc
 
 from app.config import settings
 from app.grpc import spring_client
@@ -92,7 +92,7 @@ class CallsCarryDeadline(unittest.TestCase):
         assert len(seen) == 4, f"네 경로가 다 불려야 한다: {seen}"
         for t in seen:
             # 🔴 None 이면 무한 대기다 — #206 이 잡은 그 상태로 되돌아간 것이다.
-            assert t == settings.BACKEND_RPC_TIMEOUT_SECONDS, f"timeout 이 안 실렸다: {seen}"
+            assert t == settings.BACKEND_GRPC_TIMEOUT_SECONDS, f"timeout 이 안 실렸다: {seen}"
 
     def test_permanent_failure_is_not_retried(self):
         calls = []

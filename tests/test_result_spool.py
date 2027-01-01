@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from app.grpc import transport as grpc
+import grpc
 import pytest
 from prometheus_client import REGISTRY
 

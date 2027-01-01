@@ -10,12 +10,12 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.endpoints import internal_analysis
 from app.api.router import api_router
 from app.config import settings
 from app.grpc.correlation import CorrelationHttpMiddleware, install_log_record_factory
 from app.grpc.result_recovery import recover_saved_results
 from app.grpc.result_spool import get_spool
+from app.grpc.server import grpc_status, run_grpc_server, stop_grpc_server
 from app.middleware.auth import InternalAuthMiddleware
 from app.observability import frame_path, metrics
 from app.observability.json_logging import use_json_logs
@@ -38,11 +38,18 @@ async def lifespan(app: FastAPI):
     # MediaPipe 는 여기서 올리지 않는다 — 쓰는 곳은 기준 영상 추출뿐이고, 그건 별도 프로세스가 한다
     # (app/core/reference_extraction.py). 실시간 프레임의 관절은 앱이 찾는다.
 
-    # 앞 프로세스가 못 보낸 결과를 되살린다. 요청을 받기 전이어야 한다(result_recovery.recover_saved_results).
+    # 앞 프로세스가 못 보낸 결과를 되살린다. gRPC 를 열기 전이어야 한다(result_recovery.recover_saved_results).
     try:
         recover_saved_results()
     except Exception:  # 되살리기가 실패해도 새 운동은 받아야 한다. 파일은 남아 다음 시작 때 다시 읽는다
         logger.exception("[보관] 남은 결과를 되살리지 못했다")
+
+    # gRPC 서버를 백그라운드 스레드로 함께 실행
+    grpc_thread = threading.Thread(
+        target=run_grpc_server, name="grpc-server", daemon=True
+    )
+    grpc_thread.start()
+    logger.info("gRPC 서버 백그라운드 스레드 시작")
 
     # 스레드풀 상한·이벤트 루프 지체 샘플러. 🔴 limiter 는 RunVar 라 **루프 안에서** 띄워야
     # 같은 객체를 본다 — 그래서 여기다(모듈 최상단이 아니라).
@@ -94,6 +101,9 @@ async def lifespan(app: FastAPI):
         _pool_task.cancel()
     if _gil_stop is not None:
         _gil_stop.set()
+
+    # 종료 시 gRPC 서버 graceful stop
+    stop_grpc_server()
 
     # 몇 세션이 남아 있었는지 남긴다 — 무중단 배포가 없는 지금 그 숫자가 곧 「배포 때 몇 명이 끊겼나」 다.
     # 세션 상태는 메모리에만 있어 복구되지 않는다(outbox §3-2). (예전에는 검출기 풀 shutdown 이 이 숫자를 냈다 — 2026-12-20 풀 삭제.)
@@ -193,8 +203,6 @@ if settings.GIL_SWITCH_INTERVAL > 0:
     )
 
 app.include_router(api_router)
-# Spring → AI 내부 호출 — `/api/v1` 밖에 둔다(앞단이 `/internal` 로 막는다).
-app.include_router(internal_analysis.router)
 
 
 @app.exception_handler(Exception)
@@ -228,5 +236,28 @@ async def prometheus_metrics() -> Response:
 
 @app.get("/health")
 async def health_check():
-    """프로세스가 HTTP 를 받는가. Spring 의 내부 호출도 같은 포트로 오므로 따로 볼 서버가 없다(ADR-0015)."""
-    return {"status": "ok", "service": settings.APP_NAME}
+    """gRPC 서버까지 살아 있어야 ok 다 (#430).
+
+    🔴 **예전에는 무조건 ok 였다.** 그런데 gRPC 는 데몬 스레드에서 돌아 **스레드만 죽어도
+    프로세스는 산다** — 그때 컨테이너는 `healthy`, HTTP 는 200, 그런데 Spring 은
+    `Connection refused` 를 받고 세션이 전부 FAILED 로 떨어진다. 겉으로 드러나는 얼굴이
+    원인과 안 닮아서 진단이 오래 걸린다(2026-08-23 에 세 판을 태웠다).
+
+    compose 의 healthcheck 가 이 엔드포인트를 보므로, 503 을 내면 컨테이너가 `unhealthy` 로
+    보인다 — 그게 이 변경이 노리는 전부다.
+
+    ⚠️ **프로세스를 죽이지는 않는다.** `config.py` 의 `_assert_tokens_separated` 가
+    *"로컬·테스트가 토큰 없이 도는 경로가 있다"* 고 적어둔 대로, 그 경로를 깨지 않는다.
+    없애는 것은 «거짓 healthy» 뿐이다.
+
+    ⚠️ 이 검사는 여전히 **얕다** — gRPC 스레드만 본다(#214, `loadtest/aws/bootstrap.sh`).
+    """
+    serving, error = grpc_status()
+    body = {
+        "status": "ok" if serving else "degraded",
+        "service": settings.APP_NAME,
+        "grpc": {"serving": serving, "error": error},
+    }
+    if not serving:
+        return JSONResponse(status_code=503, content=body)
+    return body

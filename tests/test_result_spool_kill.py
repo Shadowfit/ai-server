@@ -12,10 +12,11 @@ import sys
 import time
 from pathlib import Path
 
-import httpx
+import grpc
 import pytest
 
 import exercise_pb2
+import exercise_pb2_grpc
 from tests.test_pose_outage import FRAMES_PER_REP, _Backend, _wait
 from tests.test_rejected_attempts import _REFERENCE_POSES
 
@@ -50,39 +51,14 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-class _AiClient:
-    """Spring 이 하는 것과 같은 방식으로 AI 의 내부 호출을 부른다."""
-
-    def __init__(self, url: str) -> None:
-        self._http = httpx.Client(base_url=url, trust_env=False)
-
-    def healthy(self) -> bool:
-        try:
-            return self._http.get("/health", timeout=1).status_code == 200
-        except httpx.HTTPError:
-            return False
-
-    def _post(self, path, request, response_type, metadata, timeout):
-        res = self._http.post(f"/internal/analysis/{path}", content=request.SerializeToString(),
-                              headers=dict(metadata), timeout=timeout)
-        assert res.status_code == 200, res.text
-        return response_type.FromString(res.content)
-
-    def StopAnalysis(self, request, metadata, timeout):
-        return self._post("stop", request, exercise_pb2.StopResponse, metadata, timeout)
-
-    def ReattachAnalysis(self, request, metadata, timeout):
-        return self._post("reattach", request, exercise_pb2.ReattachResponse, metadata, timeout)
-
-
 class _Rig:
     def __init__(self, tmp_path: Path, spool: bool) -> None:
         self.backend = _Backend()
-        self.ai_port = _free_port()
+        self.grpc_port = _free_port()
         self.root = tmp_path
         self.env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8", "INTERNAL_API_TOKEN": TOKEN,
-                    "BACKEND_HTTP_URL": self.backend.url, "BACKEND_RPC_TIMEOUT_SECONDS": "1",
-                    "POSE_RETRY_INTERVAL_SEC": "1",
+                    "BACKEND_GRPC_ADDRESS": f"127.0.0.1:{self.backend.port}", "BACKEND_GRPC_TIMEOUT_SECONDS": "1",
+                    "AI_GRPC_PORT": str(self.grpc_port), "POSE_RETRY_INTERVAL_SEC": "1",
                     "AI_SPOOL_DIR": str(tmp_path / "spool") if spool else ""}
         self.procs: list[subprocess.Popen] = []
         self.log = open(tmp_path / "ai.log", "w", encoding="utf-8")
@@ -105,11 +81,11 @@ class _Rig:
         p.kill()
         p.wait()
 
-    def restart(self) -> _AiClient:
-        self._spawn("-m", "uvicorn", "app.main:app", "--port", str(self.ai_port))
-        client = _AiClient(f"http://127.0.0.1:{self.ai_port}")
-        assert _wait(client.healthy, 60), self.tail()
-        return client
+    def restart(self) -> exercise_pb2_grpc.ExerciseServiceStub:
+        self._spawn("-m", "uvicorn", "app.main:app", "--port", str(_free_port()))
+        channel = grpc.insecure_channel(f"127.0.0.1:{self.grpc_port}")
+        grpc.channel_ready_future(channel).result(timeout=60)
+        return exercise_pb2_grpc.ExerciseServiceStub(channel)
 
     def files(self) -> list[Path]:
         return [p for p in (self.root / "spool").rglob("*") if p.is_file()]
