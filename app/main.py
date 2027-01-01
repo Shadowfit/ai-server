@@ -17,6 +17,7 @@ from app.grpc.correlation import CorrelationHttpMiddleware, install_log_record_f
 from app.grpc.result_recovery import recover_saved_results
 from app.grpc.result_spool import get_spool
 from app.middleware.auth import InternalAuthMiddleware
+from app.middleware.gzip_request import GzipRequestMiddleware
 from app.observability import frame_path, metrics
 from app.observability.json_logging import use_json_logs
 
@@ -115,6 +116,9 @@ app = FastAPI(
     redoc_url="/redoc" if settings.DEBUG else None,
     openapi_url="/openapi.json" if settings.DEBUG else None,
 )
+
+# 좌표 묶음의 gzip 본문을 푼다. 가장 먼저 add = 가장 안쪽이라, 여기서 낸 400·413 에도 CORS 헤더가 붙는다.
+app.add_middleware(GzipRequestMiddleware)
 
 # allow_credentials 는 쿠키/TLS 클라이언트 인증서 전용이다 — 인증은 Bearer 토큰
 # (InternalAuthMiddleware) 하나뿐이고 이 코드베이스 어디도 쿠키를 안 쓴다. True로 두면
