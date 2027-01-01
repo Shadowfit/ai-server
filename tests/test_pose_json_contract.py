@@ -38,3 +38,10 @@ def test_reader_reads_every_sample(name):
     sequences = _parse_reference_poses([pose], "squat")
     assert len(sequences) == 1
     assert all(0.0 <= angle <= 180.0 for angle in sequences[0])
+
+
+def test_NaN과_무한대는_null로_실린다() -> None:
+    """Spring·MySQL 은 JSON 에 없는 NaN·Infinity 를 못 읽는다."""
+    lm = Landmark(index=0, x=float("nan"), y=float("inf"), z=float("-inf"), visibility=1.0)
+    assert _landmarks_to_json([lm]) == '[{"index":0,"x":null,"y":null,"z":null,"visibility":1.0}]'
+
